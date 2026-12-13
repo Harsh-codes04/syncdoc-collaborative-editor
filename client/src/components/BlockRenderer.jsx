@@ -1,0 +1,381 @@
+import { memo, useEffect, useRef, useState } from 'react';
+import {
+  Check,
+  Code2,
+  Copy,
+  Info,
+  List,
+  Plus,
+  Quote,
+  Trash2,
+} from 'lucide-react';
+import {
+  BLOCK_TYPES,
+  CODE_LANGUAGES,
+  CONTAINER_TYPES,
+  QUICK_ADD_OPTIONS,
+} from '../types/ast.js';
+
+const HEADING_STYLES = {
+  1: 'text-2xl sm:text-3xl font-bold tracking-tight text-slate-900',
+  2: 'text-xl sm:text-2xl font-semibold tracking-tight text-slate-900',
+  3: 'text-lg font-semibold text-slate-800',
+};
+
+const TYPE_LABELS = {
+  [BLOCK_TYPES.HEADING]: 'Heading',
+  [BLOCK_TYPES.PARAGRAPH]: 'Paragraph',
+  [BLOCK_TYPES.CODE]: 'Code',
+  [BLOCK_TYPES.CALLOUT]: 'Callout',
+  [BLOCK_TYPES.QUOTE]: 'Quote',
+  [BLOCK_TYPES.LIST]: 'List',
+  [BLOCK_TYPES.LIST_ITEM]: 'List Item',
+};
+
+function BlockRenderer({
+  node,
+  depth = 0,
+  parentType = null,
+  newlyCreatedIdRef,
+  onUpdate,
+  onAddAfter,
+  onAddChild,
+  onDelete,
+}) {
+  const textareaRef = useRef(null);
+  const [copied, setCopied] = useState(false);
+
+  const headingLevel = [1, 2, 3].includes(node.attributes?.level)
+    ? node.attributes.level
+    : 1;
+  const codeLanguage = node.attributes?.language || 'javascript';
+  const isContainer = CONTAINER_TYPES.has(node.type);
+
+  useEffect(() => {
+    if (newlyCreatedIdRef?.current === node.blockId && textareaRef.current) {
+      textareaRef.current.focus();
+      newlyCreatedIdRef.current = null;
+    }
+  }, [node.blockId, newlyCreatedIdRef]);
+
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [node.content, headingLevel]);
+
+  async function handleCopyCode() {
+    try {
+      await navigator.clipboard.writeText(node.content || '');
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1800);
+    } catch {
+      setCopied(false);
+    }
+  }
+
+  function renderEditorInput() {
+    if (node.type === BLOCK_TYPES.HEADING) {
+      return (
+        <textarea
+          ref={textareaRef}
+          rows={1}
+          value={node.content}
+          onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
+          placeholder={`Heading ${headingLevel}`}
+          aria-label={`Heading level ${headingLevel} block`}
+          className={`auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 focus:outline-none placeholder:text-slate-300 ${HEADING_STYLES[headingLevel]}`}
+        />
+      );
+    }
+
+    if (node.type === BLOCK_TYPES.CODE) {
+      return (
+        <div className="code-surface rounded-lg border border-slate-800 shadow-xs overflow-hidden">
+          <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800 bg-slate-950/60">
+            <div className="flex items-center gap-2">
+              <Code2 className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+              <label htmlFor={`lang-${node.blockId}`} className="visually-hidden">
+                Code language
+              </label>
+              <select
+                id={`lang-${node.blockId}`}
+                value={codeLanguage}
+                onChange={(e) =>
+                  onUpdate(node.blockId, {
+                    attributes: { language: e.target.value },
+                  })
+                }
+                className="rounded bg-slate-800 px-2 py-0.5 text-xs font-medium text-indigo-200 border border-slate-700"
+              >
+                {CODE_LANGUAGES.map((lang) => (
+                  <option key={lang} value={lang}>
+                    {lang}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyCode}
+              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+              aria-label="Copy code snippet"
+            >
+              {copied ? (
+                <>
+                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  <span>Copied</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Copy</span>
+                </>
+              )}
+            </button>
+          </div>
+          <textarea
+            ref={textareaRef}
+            rows={3}
+            spellCheck={false}
+            value={node.content}
+            onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
+            placeholder="// Write code snippet..."
+            aria-label="Code block"
+            className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent px-4 py-3 font-mono text-sm leading-6 text-slate-100 border-0 focus:outline-none placeholder:text-slate-500"
+          />
+        </div>
+      );
+    }
+
+    if (node.type === BLOCK_TYPES.CALLOUT) {
+      return (
+        <div className="rounded-lg border border-indigo-200 border-l-4 border-l-indigo-500 bg-indigo-50/55 p-4">
+          <div className="flex items-start gap-2.5">
+            <Info
+              className="w-4 h-4 text-indigo-600 mt-1 shrink-0"
+              aria-hidden="true"
+            />
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={node.content}
+              onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
+              placeholder="Callout summary or architectural note..."
+              aria-label="Callout block"
+              className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm sm:text-base font-medium leading-relaxed text-slate-800 focus:outline-none placeholder:text-indigo-300"
+            />
+          </div>
+          {renderNestedChildren('border-indigo-200')}
+        </div>
+      );
+    }
+
+    if (node.type === BLOCK_TYPES.QUOTE) {
+      return (
+        <div className="rounded-r-lg border-l-4 border-slate-300 bg-slate-100/70 px-4 py-3">
+          <div className="flex items-start gap-2.5">
+            <Quote
+              className="w-4 h-4 text-slate-400 mt-1 shrink-0"
+              aria-hidden="true"
+            />
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={node.content}
+              onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
+              placeholder="Quoted rationale or reference..."
+              aria-label="Quote block"
+              className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base italic leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-400"
+            />
+          </div>
+          {renderNestedChildren('border-slate-300')}
+        </div>
+      );
+    }
+
+    if (node.type === BLOCK_TYPES.LIST) {
+      return (
+        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
+          <div className="flex items-center gap-2 text-xs font-medium text-slate-500 mb-2">
+            <List className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>List container</span>
+          </div>
+          {renderNestedChildren('border-slate-200', true)}
+        </div>
+      );
+    }
+
+    if (node.type === BLOCK_TYPES.LIST_ITEM) {
+      return (
+        <div className="flex items-start gap-2.5">
+          <span
+            className="mt-2.5 h-1.5 w-1.5 rounded-full bg-slate-400 shrink-0"
+            aria-hidden="true"
+          />
+          <div className="flex-1 min-w-0">
+            <textarea
+              ref={textareaRef}
+              rows={1}
+              value={node.content}
+              onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
+              placeholder="List item..."
+              aria-label="List item block"
+              className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-300"
+            />
+            {node.children?.length > 0 && renderNestedChildren('border-slate-200')}
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <textarea
+        ref={textareaRef}
+        rows={1}
+        value={node.content}
+        onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
+        placeholder="Write specification text..."
+        aria-label="Paragraph block"
+        className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-300"
+      />
+    );
+  }
+
+  function renderNestedChildren(borderColorClass, listMode = false) {
+    const childAddOptions = listMode
+      ? [{ type: BLOCK_TYPES.LIST_ITEM, label: 'List Item' }]
+      : QUICK_ADD_OPTIONS.slice(0, 4);
+
+    return (
+      <div className={`mt-3 pl-4 border-l-2 ${borderColorClass} space-y-2`}>
+        {node.children?.map((child) => (
+          <BlockRenderer
+            key={child.blockId}
+            node={child}
+            depth={depth + 1}
+            parentType={node.type}
+            newlyCreatedIdRef={newlyCreatedIdRef}
+            onUpdate={onUpdate}
+            onAddAfter={onAddAfter}
+            onAddChild={onAddChild}
+            onDelete={onDelete}
+          />
+        ))}
+        <div className="flex flex-wrap items-center gap-1.5 pt-1">
+          <span className="text-[11px] font-medium text-slate-400 mr-1">
+            Nest inside:
+          </span>
+          {childAddOptions.map((opt) => (
+            <button
+              key={opt.type}
+              type="button"
+              onClick={() => onAddChild(node.blockId, opt.type)}
+              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white/90 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-700 transition-colors"
+            >
+              <Plus className="w-3 h-3" aria-hidden="true" />
+              <span>{opt.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const siblingAddOptions =
+    parentType === BLOCK_TYPES.LIST
+      ? [{ type: BLOCK_TYPES.LIST_ITEM, label: 'List Item' }]
+      : QUICK_ADD_OPTIONS.slice(0, 4);
+
+  return (
+    <div
+      className="group relative rounded-xl border border-transparent hover:border-slate-200/80 focus-within:border-indigo-200/80 bg-white/70 hover:bg-white focus-within:bg-white px-3 py-2.5 transition-colors"
+      data-block-id={node.blockId}
+      data-block-type={node.type}
+    >
+      <div className="flex items-center justify-between gap-2 mb-1.5">
+        <div className="flex items-center gap-2">
+          <span className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">
+            {TYPE_LABELS[node.type] || node.type}
+            {node.type === BLOCK_TYPES.HEADING ? ` H${headingLevel}` : ''}
+          </span>
+          <span className="text-[11px] font-mono text-slate-400 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+            #{node.order}
+          </span>
+          {node.type === BLOCK_TYPES.HEADING && (
+            <div
+              className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+              role="group"
+              aria-label="Heading level"
+            >
+              {[1, 2, 3].map((lvl) => (
+                <button
+                  key={lvl}
+                  type="button"
+                  aria-pressed={headingLevel === lvl}
+                  onClick={() =>
+                    onUpdate(node.blockId, { attributes: { level: lvl } })
+                  }
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                    headingLevel === lvl
+                      ? 'bg-indigo-600 text-white'
+                      : 'text-slate-600 hover:bg-slate-200/70'
+                  }`}
+                >
+                  H{lvl}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => onDelete(node.blockId)}
+          aria-label={`Delete ${TYPE_LABELS[node.type] || 'block'} block`}
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-rose-50 hover:text-rose-600 opacity-50 group-hover:opacity-100 group-focus-within:opacity-100 transition-all"
+        >
+          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+          <span className="sr-only sm:not-sr-only">Delete</span>
+        </button>
+      </div>
+
+      <div>{renderEditorInput()}</div>
+
+      {!isContainer && node.children?.length > 0 && (
+        <div className="mt-2 pl-4 border-l-2 border-slate-200 space-y-2">
+          {node.children.map((child) => (
+            <BlockRenderer
+              key={child.blockId}
+              node={child}
+              depth={depth + 1}
+              parentType={node.type}
+              newlyCreatedIdRef={newlyCreatedIdRef}
+              onUpdate={onUpdate}
+              onAddAfter={onAddAfter}
+              onAddChild={onAddChild}
+              onDelete={onDelete}
+            />
+          ))}
+        </div>
+      )}
+
+      <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5 opacity-45 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+        {siblingAddOptions.map((opt) => (
+          <button
+            key={opt.type}
+            type="button"
+            onClick={() => onAddAfter(node.blockId, opt.type)}
+            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
+          >
+            <Plus className="w-3 h-3" aria-hidden="true" />
+            <span>{opt.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default memo(BlockRenderer);
