@@ -1,0 +1,7 @@
+# On Windows (CMD / PowerShell) or Mac/Linux terminal, create .gitignore with these contents:
+
+node_modules/
+.env
+.DS_Store
+dist/
+build/
