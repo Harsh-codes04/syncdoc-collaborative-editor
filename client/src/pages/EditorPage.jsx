@@ -4,12 +4,24 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  Eye,
+  EyeOff,
   GitFork,
+  KeyRound,
+  Lock,
   Plus,
   Save,
+  Users,
+  Wifi,
+  WifiOff,
 } from 'lucide-react';
 import BlockRenderer from '../components/BlockRenderer.jsx';
-import { fetchDocumentById, updateDocument } from '../api/documentsApi.js';
+import {
+  fetchDocumentById,
+  unlockDocument,
+  updateDocument,
+} from '../api/documentsApi.js';
+import { useCollaborativeDoc } from '../hooks/useCollaborativeDoc.js';
 import {
   QUICK_ADD_OPTIONS,
   appendChildBlockInTree,
@@ -17,6 +29,7 @@ import {
   createBlockNode,
   deleteBlockFromTree,
   insertBlockAfterInTree,
+  reconcileAstWithPrev,
   updateBlockInTree,
 } from '../types/ast.js';
 
@@ -55,7 +68,12 @@ export default function EditorPage() {
   const [title, setTitle] = useState('');
   const [rootBlocks, setRootBlocks] = useState([]);
   const [version, setVersion] = useState(1);
+  const [visibility, setVisibility] = useState('workspace');
   const [loading, setLoading] = useState(true);
+  const [requiresUnlock, setRequiresUnlock] = useState(false);
+  const [unlockKey, setUnlockKey] = useState('');
+  const [showUnlockKey, setShowUnlockKey] = useState(false);
+  const [unlocking, setUnlocking] = useState(false);
   const [saving, setSaving] = useState(false);
   const [isDirty, setIsDirty] = useState(false);
   const [error, setError] = useState('');
@@ -70,15 +88,21 @@ export default function EditorPage() {
     async function loadDocument() {
       try {
         setLoading(true);
+        setRequiresUnlock(false);
         const doc = await fetchDocumentById(id);
         if (!active) return;
         setTitle(doc.title || 'Untitled Technical Spec');
         setRootBlocks(Array.isArray(doc.rootBlocks) ? doc.rootBlocks : []);
         setVersion(doc.version || 1);
+        setVisibility(doc.visibility || 'workspace');
         setIsDirty(false);
         setError('');
       } catch (err) {
-        if (active) {
+        if (!active) return;
+        if (err.requiresKey || err.status === 403) {
+          setRequiresUnlock(true);
+          setError('');
+        } else {
           setError(err.message || 'Failed to load document');
         }
       } finally {
@@ -94,7 +118,82 @@ export default function EditorPage() {
     };
   }, [id]);
 
+  const handleRemoteSync = useCallback((remoteAst, remoteVersion) => {
+    if (!remoteAst) return;
+    setTitle(remoteAst.title || 'Untitled Technical Spec');
+    setRootBlocks((prev) => reconcileAstWithPrev(prev, remoteAst.rootBlocks || []));
+    if (typeof remoteVersion === 'number') {
+      setVersion(remoteVersion);
+    }
+    setIsDirty(false);
+  }, []);
+
+  const handlePersisted = useCallback((payload) => {
+    if (typeof payload?.version === 'number') {
+      setVersion(payload.version);
+      setStatusMessage(`Synced v${payload.version}`);
+      setIsDirty(false);
+      setSaving(false);
+    }
+  }, []);
+
+  const handleSyncError = useCallback((message) => {
+    setError(message);
+    setSaving(false);
+  }, []);
+
+  const {
+    currentUserId,
+    displayName,
+    updateDisplayName,
+    connectionStatus,
+    collaborators,
+    locks,
+    lockNotice,
+    requestBlockLock,
+    releaseBlockLock,
+    syncLocalTitle,
+    syncLocalBlockPatch,
+    syncLocalInsertAfter,
+    syncLocalAppendChild,
+    syncLocalAppendRoot,
+    syncLocalDelete,
+    flushToServer,
+  } = useCollaborativeDoc({
+    docId: id,
+    enabled: !loading && !requiresUnlock,
+    onRemoteSync: handleRemoteSync,
+    onPersisted: handlePersisted,
+    onError: handleSyncError,
+  });
+
+  async function handleUnlockSubmit(e) {
+    e.preventDefault();
+    if (!unlockKey.trim()) return;
+    try {
+      setUnlocking(true);
+      setError('');
+      const doc = await unlockDocument(id, unlockKey.trim());
+      setTitle(doc.title || 'Untitled Technical Spec');
+      setRootBlocks(Array.isArray(doc.rootBlocks) ? doc.rootBlocks : []);
+      setVersion(doc.version || 1);
+      setVisibility(doc.visibility || 'private');
+      setRequiresUnlock(false);
+      setUnlockKey('');
+    } catch (err) {
+      setError(err.message || 'Access key rejected');
+    } finally {
+      setUnlocking(false);
+    }
+  }
+
   const handleSave = useCallback(async () => {
+    if (connectionStatus === 'connected' && flushToServer()) {
+      setSaving(true);
+      setError('');
+      return;
+    }
+
     const cleanTitle = title.trim() || 'Untitled Technical Spec';
     try {
       setSaving(true);
@@ -113,60 +212,163 @@ export default function EditorPage() {
     } finally {
       setSaving(false);
     }
-  }, [id, title, rootBlocks]);
+  }, [id, title, rootBlocks, connectionStatus, flushToServer]);
 
   useEffect(() => {
     function onKeyDown(e) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
         e.preventDefault();
-        if (!saving && !loading) {
+        if (!saving && !loading && !requiresUnlock) {
           handleSave();
         }
       }
     }
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [handleSave, saving, loading]);
+  }, [handleSave, saving, loading, requiresUnlock]);
 
-  const handleUpdateBlock = useCallback((blockId, patch) => {
-    setRootBlocks((prev) => updateBlockInTree(prev, blockId, patch));
-    setIsDirty(true);
-    setStatusMessage('');
-  }, []);
+  const handleUpdateBlock = useCallback(
+    (blockId, patch) => {
+      syncLocalBlockPatch(blockId, patch);
+      setRootBlocks((prev) => updateBlockInTree(prev, blockId, patch));
+      setIsDirty(true);
+      setStatusMessage('');
+    },
+    [syncLocalBlockPatch]
+  );
 
-  const handleAddBlockAfter = useCallback((afterBlockId, newType) => {
-    const newBlock = createBlockNode(newType);
-    newlyCreatedIdRef.current = newBlock.blockId;
-    setRootBlocks((prev) => insertBlockAfterInTree(prev, afterBlockId, newBlock));
-    setIsDirty(true);
-    setStatusMessage('');
-  }, []);
+  const handleAddBlockAfter = useCallback(
+    (afterBlockId, newType) => {
+      const newBlock = createBlockNode(newType);
+      newlyCreatedIdRef.current = newBlock.blockId;
+      syncLocalInsertAfter(afterBlockId, newBlock);
+      setRootBlocks((prev) => insertBlockAfterInTree(prev, afterBlockId, newBlock));
+      setIsDirty(true);
+      setStatusMessage('');
+    },
+    [syncLocalInsertAfter]
+  );
 
-  const handleAddChildBlock = useCallback((parentBlockId, newType) => {
-    const newBlock = createBlockNode(newType, parentBlockId);
-    newlyCreatedIdRef.current = newBlock.blockId;
-    setRootBlocks((prev) => appendChildBlockInTree(prev, parentBlockId, newBlock));
-    setIsDirty(true);
-    setStatusMessage('');
-  }, []);
+  const handleAddChildBlock = useCallback(
+    (parentBlockId, newType) => {
+      const newBlock = createBlockNode(newType, parentBlockId);
+      newlyCreatedIdRef.current = newBlock.blockId;
+      syncLocalAppendChild(parentBlockId, newBlock);
+      setRootBlocks((prev) => appendChildBlockInTree(prev, parentBlockId, newBlock));
+      setIsDirty(true);
+      setStatusMessage('');
+    },
+    [syncLocalAppendChild]
+  );
 
-  const handleDeleteBlock = useCallback((blockId) => {
-    setRootBlocks((prev) => deleteBlockFromTree(prev, blockId));
-    setIsDirty(true);
-    setStatusMessage('');
-  }, []);
+  const handleDeleteBlock = useCallback(
+    (blockId) => {
+      syncLocalDelete(blockId);
+      setRootBlocks((prev) => deleteBlockFromTree(prev, blockId));
+      setIsDirty(true);
+      setStatusMessage('');
+    },
+    [syncLocalDelete]
+  );
 
   function handleAppendRootBlock(type) {
-    setRootBlocks((prev) => {
-      const newBlock = createBlockNode(type, null, prev.length);
-      newlyCreatedIdRef.current = newBlock.blockId;
-      return [...prev, newBlock];
-    });
+    const newBlock = createBlockNode(type, null, rootBlocks.length);
+    newlyCreatedIdRef.current = newBlock.blockId;
+    syncLocalAppendRoot(newBlock);
+    setRootBlocks((prev) => [...prev, newBlock]);
     setIsDirty(true);
     setStatusMessage('');
   }
 
   const totalBlocks = useMemo(() => countAstBlocks(rootBlocks), [rootBlocks]);
+
+  if (requiresUnlock) {
+    return (
+      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+        <header className="border-b border-slate-200 bg-white px-6 py-4">
+          <div className="mx-auto max-w-5xl flex items-center justify-between">
+            <Link
+              to="/"
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Back to Specs</span>
+            </Link>
+            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+              <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Protected Document</span>
+            </span>
+          </div>
+        </header>
+
+        <main className="flex-1 flex items-center justify-center px-6 py-12">
+          <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 mb-4">
+              <KeyRound className="h-5 w-5" aria-hidden="true" />
+            </div>
+            <h1 className="text-xl font-bold text-slate-900">
+              Private Technical Spec Locked
+            </h1>
+            <p className="mt-1.5 text-sm text-slate-600">
+              Document data is hidden until verified with its secret access key.
+            </p>
+
+            <form onSubmit={handleUnlockSubmit} className="mt-5 space-y-4">
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label
+                    htmlFor="page-unlock-key"
+                    className="block text-xs font-medium text-slate-700"
+                  >
+                    Access Key
+                  </label>
+                  <button
+                    type="button"
+                    aria-pressed={showUnlockKey}
+                    aria-label={showUnlockKey ? 'Hide access key' : 'Show access key'}
+                    onClick={() => setShowUnlockKey((prev) => !prev)}
+                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+                  >
+                    {showUnlockKey ? (
+                      <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>{showUnlockKey ? 'Hide' : 'Show'}</span>
+                  </button>
+                </div>
+                <input
+                  id="page-unlock-key"
+                  name="accessKey"
+                  type={showUnlockKey ? 'text' : 'password'}
+                  autoComplete="current-password"
+                  required
+                  value={unlockKey}
+                  onChange={(e) => setUnlockKey(e.target.value)}
+                  placeholder="Enter document access key"
+                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                />
+              </div>
+
+              {error && (
+                <p role="alert" className="text-xs font-medium text-rose-600">
+                  {error}
+                </p>
+              )}
+
+              <button
+                type="submit"
+                disabled={unlocking}
+                className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              >
+                {unlocking ? 'Verifying...' : 'Unlock & Connect'}
+              </button>
+            </form>
+          </section>
+        </main>
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -189,7 +391,9 @@ export default function EditorPage() {
               type="text"
               value={title}
               onChange={(e) => {
-                setTitle(e.target.value);
+                const nextTitle = e.target.value;
+                setTitle(nextTitle);
+                syncLocalTitle(nextTitle);
                 setIsDirty(true);
                 setStatusMessage('');
               }}
@@ -199,7 +403,74 @@ export default function EditorPage() {
             />
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            {visibility === 'private' && (
+              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 border border-indigo-200">
+                <Lock className="h-3 w-3" aria-hidden="true" />
+                <span>Private</span>
+              </span>
+            )}
+
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border ${
+                connectionStatus === 'connected'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : connectionStatus === 'connecting'
+                    ? 'bg-amber-50 text-amber-700 border-amber-200'
+                    : 'bg-slate-100 text-slate-600 border-slate-200'
+              }`}
+            >
+              {connectionStatus === 'connected' ? (
+                <Wifi className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <WifiOff className="h-3 w-3" aria-hidden="true" />
+              )}
+              <span>
+                {connectionStatus === 'connected'
+                  ? 'CRDT Live'
+                  : connectionStatus === 'connecting'
+                    ? 'Syncing...'
+                    : 'Offline'}
+              </span>
+            </span>
+
+            {collaborators.length > 0 && (
+              <div
+                className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1"
+                aria-label={`${collaborators.length} active collaborators`}
+              >
+                <Users className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
+                <div className="flex -space-x-1">
+                  {collaborators.slice(0, 4).map((user) => (
+                    <span
+                      key={user.socketId || user.userId}
+                      title={user.name}
+                      style={{ backgroundColor: user.color || '#4f46e5' }}
+                      className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 ring-white"
+                    >
+                      {(user.name || 'C').charAt(0).toUpperCase()}
+                    </span>
+                  ))}
+                </div>
+                <span className="text-xs font-medium text-slate-600">
+                  {collaborators.length}
+                </span>
+              </div>
+            )}
+
+            <label htmlFor="collab-name-input" className="visually-hidden">
+              Your collaborator display name
+            </label>
+            <input
+              id="collab-name-input"
+              type="text"
+              value={displayName}
+              onChange={(e) => updateDisplayName(e.target.value)}
+              maxLength={40}
+              aria-label="Collaborator display name"
+              className="w-28 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700"
+            />
+
             <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
               v{version} · {totalBlocks} {totalBlocks === 1 ? 'block' : 'blocks'}
             </span>
@@ -207,7 +478,7 @@ export default function EditorPage() {
             <div aria-live="polite" className="text-xs font-medium">
               {isDirty ? (
                 <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-amber-700 border border-amber-200">
-                  Unsaved changes
+                  Unsaved
                 </span>
               ) : statusMessage ? (
                 <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700 border border-emerald-200">
@@ -246,6 +517,17 @@ export default function EditorPage() {
 
       <main className="mx-auto max-w-6xl px-6 py-8">
         <h1 className="visually-hidden">{title || 'Document AST Editor'}</h1>
+
+        {lockNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mx-auto mb-4 flex max-w-3xl items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800"
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{lockNotice}</span>
+          </div>
+        )}
 
         {error && (
           <div
@@ -299,11 +581,15 @@ export default function EditorPage() {
                       node={node}
                       depth={0}
                       parentType={null}
+                      locks={locks}
+                      currentUserId={currentUserId}
                       newlyCreatedIdRef={newlyCreatedIdRef}
                       onUpdate={handleUpdateBlock}
                       onAddAfter={handleAddBlockAfter}
                       onAddChild={handleAddChildBlock}
                       onDelete={handleDeleteBlock}
+                      onFocusBlock={requestBlockLock}
+                      onBlurBlock={releaseBlockLock}
                     />
                   ))}
                 </div>

@@ -2,6 +2,11 @@ import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import Document from '../models/Document.js';
 import { countBlocks } from '../utils/astValidator.js';
+import {
+  hashAccessKey,
+  sanitizePlainText,
+  verifyAccessKey,
+} from '../utils/sanitizer.js';
 
 function createDefaultBlocks(title) {
   return [
@@ -26,25 +31,70 @@ function createDefaultBlocks(title) {
   ];
 }
 
+export async function authorizeDocumentAccess(id, providedKey) {
+  if (!mongoose.Types.ObjectId.isValid(id)) {
+    return { errorStatus: 400, errorMessage: 'Invalid document ID' };
+  }
+
+  const document = await Document.findById(id).select('+accessKeyHash +accessSalt');
+  if (!document) {
+    return { errorStatus: 404, errorMessage: 'Document not found' };
+  }
+
+  if (document.visibility === 'private') {
+    const valid = verifyAccessKey(
+      typeof providedKey === 'string' ? providedKey.trim() : '',
+      document.accessSalt,
+      document.accessKeyHash
+    );
+    if (!valid) {
+      return {
+        errorStatus: 403,
+        errorMessage: 'Access denied: valid access key required',
+        requiresKey: true,
+      };
+    }
+  }
+
+  return { document };
+}
+
 export async function createDocument(req, res) {
-  const { title, owner, rootBlocks } = req.body ?? {};
-  const docTitle =
-    typeof title === 'string' && title.trim() ? title.trim() : 'Untitled Technical Spec';
-  const docOwner =
-    typeof owner === 'string' && owner.trim() ? owner.trim() : 'Anonymous';
+  const { title, owner, rootBlocks, visibility, accessKey } = req.body ?? {};
+  const docTitle = sanitizePlainText(title).trim() || 'Untitled Technical Spec';
+  const docOwner = sanitizePlainText(owner).trim() || 'Anonymous';
+  const docVisibility = visibility === 'private' ? 'private' : 'workspace';
+
+  let keyRecord = { salt: null, hash: null };
+  if (docVisibility === 'private') {
+    const trimmedKey = typeof accessKey === 'string' ? accessKey.trim() : '';
+    if (trimmedKey.length < 6) {
+      return res.status(400).json({
+        error: 'Private documents require an access key of at least 6 characters',
+      });
+    }
+    keyRecord = hashAccessKey(trimmedKey);
+  }
 
   const document = new Document({
     title: docTitle,
     owner: docOwner,
+    visibility: docVisibility,
+    accessSalt: keyRecord.salt,
+    accessKeyHash: keyRecord.hash,
     rootBlocks: Array.isArray(rootBlocks) ? rootBlocks : createDefaultBlocks(docTitle),
   });
 
   await document.save();
-  res.status(201).json(document);
+  res.status(201).json(document.toJSON());
 }
 
 export async function listDocuments(_req, res) {
-  const documents = await Document.find({}, 'title owner version rootBlocks createdAt updatedAt')
+  // Private documents stay strictly hidden from workspace listings.
+  const documents = await Document.find(
+    { visibility: { $ne: 'private' } },
+    'title owner visibility version rootBlocks createdAt updatedAt'
+  )
     .sort({ updatedAt: -1 })
     .lean();
 
@@ -52,6 +102,7 @@ export async function listDocuments(_req, res) {
     _id: doc._id,
     title: doc.title,
     owner: doc.owner,
+    visibility: doc.visibility || 'workspace',
     version: doc.version,
     updatedAt: doc.updatedAt,
     createdAt: doc.createdAt,
@@ -62,44 +113,87 @@ export async function listDocuments(_req, res) {
 }
 
 export async function getDocumentById(req, res) {
-  const { id } = req.params;
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    return res.status(400).json({ error: 'Invalid document ID' });
+  const result = await authorizeDocumentAccess(
+    req.params.id,
+    req.get('x-doc-access-key')
+  );
+  if (result.errorStatus) {
+    return res.status(result.errorStatus).json({
+      error: result.errorMessage,
+      ...(result.requiresKey ? { requiresKey: true } : {}),
+    });
   }
 
-  const document = await Document.findById(id).lean();
-  if (!document) {
-    return res.status(404).json({ error: 'Document not found' });
+  res.json(result.document.toJSON());
+}
+
+export async function unlockDocument(req, res) {
+  const providedKey = typeof req.body?.accessKey === 'string' ? req.body.accessKey : '';
+  const result = await authorizeDocumentAccess(req.params.id, providedKey);
+  if (result.errorStatus) {
+    return res.status(result.errorStatus).json({
+      error: result.errorMessage,
+      ...(result.requiresKey ? { requiresKey: true } : {}),
+    });
   }
 
-  res.json(document);
+  res.json({
+    authorized: true,
+    document: result.document.toJSON(),
+  });
 }
 
 export async function updateDocument(req, res) {
-  const { id } = req.params;
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    return res.status(400).json({ error: 'Invalid document ID' });
+  const result = await authorizeDocumentAccess(
+    req.params.id,
+    req.get('x-doc-access-key')
+  );
+  if (result.errorStatus) {
+    return res.status(result.errorStatus).json({
+      error: result.errorMessage,
+      ...(result.requiresKey ? { requiresKey: true } : {}),
+    });
   }
 
-  const document = await Document.findById(id);
-  if (!document) {
-    return res.status(404).json({ error: 'Document not found' });
-  }
-
-  const { title, owner, rootBlocks } = req.body ?? {};
+  const { document } = result;
+  const { title, owner, rootBlocks, visibility, accessKey } = req.body ?? {};
 
   if (title !== undefined) {
-    if (typeof title !== 'string' || !title.trim()) {
+    const cleanTitle = sanitizePlainText(title).trim();
+    if (!cleanTitle) {
       return res.status(400).json({ error: 'Document title must be a non-empty string' });
     }
-    document.title = title.trim();
+    document.title = cleanTitle;
   }
 
   if (owner !== undefined) {
-    if (typeof owner !== 'string' || !owner.trim()) {
+    const cleanOwner = sanitizePlainText(owner).trim();
+    if (!cleanOwner) {
       return res.status(400).json({ error: 'Document owner must be a non-empty string' });
     }
-    document.owner = owner.trim();
+    document.owner = cleanOwner;
+  }
+
+  if (visibility === 'private') {
+    if (typeof accessKey === 'string' && accessKey.trim().length > 0) {
+      if (accessKey.trim().length < 6) {
+        return res.status(400).json({
+          error: 'Private documents require an access key of at least 6 characters',
+        });
+      }
+      const { salt, hash } = hashAccessKey(accessKey.trim());
+      document.accessSalt = salt;
+      document.accessKeyHash = hash;
+    } else if (!document.accessKeyHash) {
+      return res.status(400).json({
+        error: 'Private documents require an access key of at least 6 characters',
+      });
+    }
+    document.visibility = 'private';
+  } else if (visibility === 'workspace') {
+    document.visibility = 'workspace';
+    document.accessSalt = null;
+    document.accessKeyHash = null;
   }
 
   if (rootBlocks !== undefined) {
@@ -110,19 +204,21 @@ export async function updateDocument(req, res) {
   document.version = (document.version || 1) + 1;
 
   await document.save();
-  res.json(document);
+  res.json(document.toJSON());
 }
 
 export async function deleteDocument(req, res) {
-  const { id } = req.params;
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    return res.status(400).json({ error: 'Invalid document ID' });
+  const result = await authorizeDocumentAccess(
+    req.params.id,
+    req.get('x-doc-access-key')
+  );
+  if (result.errorStatus) {
+    return res.status(result.errorStatus).json({
+      error: result.errorMessage,
+      ...(result.requiresKey ? { requiresKey: true } : {}),
+    });
   }
 
-  const deleted = await Document.findByIdAndDelete(id);
-  if (!deleted) {
-    return res.status(404).json({ error: 'Document not found' });
-  }
-
-  res.json({ message: 'Document deleted', _id: deleted._id });
+  await Document.findByIdAndDelete(result.document._id);
+  res.json({ message: 'Document deleted', _id: result.document._id });
 }

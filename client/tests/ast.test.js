@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import * as Y from 'yjs';
 import {
   BLOCK_TYPES,
   appendChildBlockInTree,
@@ -7,8 +8,15 @@ import {
   createBlockNode,
   deleteBlockFromTree,
   insertBlockAfterInTree,
+  reconcileAstWithPrev,
   updateBlockInTree,
 } from '../src/types/ast.js';
+import {
+  applyBlockPatchToYDoc,
+  extractAstFromYDoc,
+  insertBlockAfterInYDoc,
+  populateYDocFromAst,
+} from '../src/types/yjsAstBridge.js';
 
 test('updateBlockInTree preserves sibling references while updating target node', () => {
   const heading = createBlockNode(BLOCK_TYPES.HEADING, null, 0);
@@ -45,4 +53,51 @@ test('insertBlockAfterInTree, appendChildBlockInTree, and deleteBlockFromTree ma
   tree = deleteBlockFromTree(tree, inserted.blockId);
   assert.equal(tree.length, 2);
   assert.equal(tree[1].order, 1);
+});
+
+test('reconcileAstWithPrev preserves untouched sibling object identity after remote updates', () => {
+  const block1 = createBlockNode(BLOCK_TYPES.HEADING, null, 0);
+  const block2 = createBlockNode(BLOCK_TYPES.PARAGRAPH, null, 1);
+  const prev = [block1, block2];
+
+  const cloned = structuredClone(prev);
+  cloned[1].content = 'Remote CRDT edit';
+
+  const reconciled = reconcileAstWithPrev(prev, cloned);
+  assert.equal(reconciled[0], block1);
+  assert.notEqual(reconciled[1], block2);
+  assert.equal(reconciled[1].content, 'Remote CRDT edit');
+});
+
+test('yjsAstBridge merges concurrent block insertions and text patches across Y.Doc peers', () => {
+  const b1 = createBlockNode(BLOCK_TYPES.HEADING, null, 0);
+  b1.content = 'Spec';
+  const b2 = createBlockNode(BLOCK_TYPES.PARAGRAPH, null, 1);
+  b2.content = 'Initial body';
+
+  const docA = new Y.Doc();
+  const docB = new Y.Doc();
+  populateYDocFromAst(docA, 'CRDT Spec', [b1, b2], 'init');
+  Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA), 'remote');
+
+  const b3 = createBlockNode(BLOCK_TYPES.CODE);
+  b3.content = 'console.log("B");';
+
+  applyBlockPatchToYDoc(docA, b2.blockId, { content: 'Initial body updated by A' }, 'local');
+  insertBlockAfterInYDoc(docB, b2.blockId, b3, 'local');
+
+  const updateA = Y.encodeStateAsUpdate(docA);
+  const updateB = Y.encodeStateAsUpdate(docB);
+  Y.applyUpdate(docA, updateB, 'remote');
+  Y.applyUpdate(docB, updateA, 'remote');
+
+  const astA = extractAstFromYDoc(docA);
+  const astB = extractAstFromYDoc(docB);
+  assert.deepEqual(astA, astB);
+  assert.equal(astA.rootBlocks.length, 3);
+  assert.equal(astA.rootBlocks[1].content, 'Initial body updated by A');
+  assert.equal(astA.rootBlocks[2].blockId, b3.blockId);
+
+  docA.destroy();
+  docB.destroy();
 });

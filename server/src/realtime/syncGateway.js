@@ -1,0 +1,330 @@
+import { Server } from 'socket.io';
+import * as Y from 'yjs';
+import Document from '../models/Document.js';
+import { authorizeDocumentAccess } from '../controllers/documentController.js';
+import { sanitizePlainText } from '../utils/sanitizer.js';
+import { getAllowedOrigins } from '../app.js';
+import { BlockLockManager } from './blockLockManager.js';
+import { extractAstFromYDoc, populateYDocFromAst } from './yjsAstBridge.js';
+
+const PRESENCE_PALETTE = [
+  '#4f46e5',
+  '#0891b2',
+  '#059669',
+  '#d97706',
+  '#db2777',
+  '#7c3aed',
+];
+
+function pickColor(seed) {
+  let hash = 0;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash = (hash * 31 + seed.charCodeAt(i)) >>> 0;
+  }
+  return PRESENCE_PALETTE[hash % PRESENCE_PALETTE.length];
+}
+
+export function attachSyncGateway(httpServer, options = {}) {
+  const persistDebounceMs = options.persistDebounceMs ?? 600;
+  const lockManager = new BlockLockManager(options.lockTtlMs ?? 30_000);
+  const rooms = new Map();
+
+  const io = new Server(httpServer, {
+    cors: {
+      origin: getAllowedOrigins(),
+      methods: ['GET', 'POST'],
+    },
+  });
+
+  async function getOrCreateRoom(docId, initialDocument) {
+    let room = rooms.get(docId);
+    if (room) {
+      await room.ready;
+      return room;
+    }
+
+    const ydoc = new Y.Doc();
+    let resolveReady;
+    const ready = new Promise((resolve) => {
+      resolveReady = resolve;
+    });
+
+    room = {
+      docId,
+      ydoc,
+      ready,
+      sockets: new Set(),
+      presence: new Map(),
+      persistTimer: null,
+      dirty: false,
+    };
+    rooms.set(docId, room);
+
+    try {
+      const sourceDoc = initialDocument || (await Document.findById(docId));
+      if (sourceDoc) {
+        populateYDocFromAst(ydoc, sourceDoc.title, sourceDoc.rootBlocks, 'mongo-load');
+      }
+    } finally {
+      resolveReady();
+    }
+
+    return room;
+  }
+
+  async function persistRoom(docId) {
+    const room = rooms.get(docId);
+    if (!room || !room.dirty) return null;
+
+    if (room.persistTimer) {
+      clearTimeout(room.persistTimer);
+      room.persistTimer = null;
+    }
+
+    room.dirty = false;
+    try {
+      const doc = await Document.findById(docId);
+      if (!doc) return null;
+
+      const { title, rootBlocks } = extractAstFromYDoc(room.ydoc);
+      doc.title = title;
+      doc.rootBlocks = rootBlocks;
+      doc.version = (doc.version || 1) + 1;
+      doc.markModified('rootBlocks');
+
+      await doc.save();
+
+      io.to(`doc:${docId}`).emit('doc:persisted', {
+        version: doc.version,
+        updatedAt: doc.updatedAt,
+      });
+      return doc;
+    } catch (error) {
+      io.to(`doc:${docId}`).emit('sync:error', {
+        error: error.message || 'Failed to persist collaborative update',
+      });
+      return null;
+    }
+  }
+
+  function schedulePersist(docId) {
+    const room = rooms.get(docId);
+    if (!room) return;
+
+    room.dirty = true;
+    if (room.persistTimer) {
+      clearTimeout(room.persistTimer);
+    }
+    room.persistTimer = setTimeout(() => {
+      persistRoom(docId);
+    }, persistDebounceMs);
+  }
+
+  function emitPresence(docId) {
+    const room = rooms.get(docId);
+    if (!room) return;
+    io.to(`doc:${docId}`).emit('presence:state', {
+      users: Array.from(room.presence.values()),
+    });
+  }
+
+  function emitLocks(docId) {
+    io.to(`doc:${docId}`).emit('locks:state', {
+      locks: lockManager.getRoomLocks(docId),
+    });
+  }
+
+  io.on('connection', (socket) => {
+    socket.on('join-document', async (payload = {}) => {
+      const { docId, accessKey, user } = payload;
+      const auth = await authorizeDocumentAccess(docId, accessKey);
+
+      if (auth.errorStatus) {
+        socket.emit('sync:error', {
+          error: auth.errorMessage,
+          requiresKey: Boolean(auth.requiresKey),
+        });
+        return;
+      }
+
+      if (socket.data.docId && socket.data.docId !== docId) {
+        const prevRoom = rooms.get(socket.data.docId);
+        if (prevRoom) {
+          prevRoom.sockets.delete(socket.id);
+          prevRoom.presence.delete(socket.id);
+          socket.leave(`doc:${socket.data.docId}`);
+          emitPresence(socket.data.docId);
+        }
+      }
+
+      const room = await getOrCreateRoom(docId, auth.document);
+      const userId =
+        typeof user?.userId === 'string' && user.userId.trim()
+          ? sanitizePlainText(user.userId).trim().slice(0, 64)
+          : socket.id;
+      const displayName =
+        sanitizePlainText(user?.name).trim().slice(0, 40) || 'Collaborator';
+      const userColor =
+        typeof user?.color === 'string' && /^#[0-9a-f]{6}$/i.test(user.color)
+          ? user.color
+          : pickColor(userId);
+
+      socket.data.docId = docId;
+      socket.data.user = {
+        userId,
+        name: displayName,
+        color: userColor,
+      };
+
+      room.sockets.add(socket.id);
+      room.presence.set(socket.id, {
+        socketId: socket.id,
+        userId,
+        name: displayName,
+        color: userColor,
+        activeBlockId: null,
+      });
+
+      socket.join(`doc:${docId}`);
+
+      const stateVector = Y.encodeStateAsUpdate(room.ydoc);
+      socket.emit('yjs:init', {
+        update: Buffer.from(stateVector),
+        version: auth.document.version,
+        visibility: auth.document.visibility,
+        locks: lockManager.getRoomLocks(docId),
+        users: Array.from(room.presence.values()),
+      });
+
+      emitPresence(docId);
+    });
+
+    socket.on('yjs:update', (payload = {}) => {
+      const docId = socket.data.docId;
+      if (!docId) return;
+      const room = rooms.get(docId);
+      if (!room) return;
+
+      const raw = payload.update;
+      if (!raw) return;
+
+      try {
+        const updateBytes =
+          raw instanceof Uint8Array ? raw : new Uint8Array(Buffer.from(raw));
+        Y.applyUpdate(room.ydoc, updateBytes, socket.id);
+        socket.to(`doc:${docId}`).emit('yjs:update', {
+          update: Buffer.from(updateBytes),
+        });
+        schedulePersist(docId);
+      } catch {
+        socket.emit('sync:error', { error: 'Malformed CRDT update payload' });
+      }
+    });
+
+    socket.on('presence:update', (payload = {}) => {
+      const docId = socket.data.docId;
+      if (!docId) return;
+      const room = rooms.get(docId);
+      if (!room) return;
+
+      const existing = room.presence.get(socket.id);
+      if (!existing) return;
+
+      const nextName =
+        payload.name !== undefined
+          ? sanitizePlainText(payload.name).trim().slice(0, 40) || existing.name
+          : existing.name;
+
+      const updatedUser = {
+        ...existing,
+        name: nextName,
+        activeBlockId:
+          payload.activeBlockId === null || typeof payload.activeBlockId === 'string'
+            ? payload.activeBlockId
+            : existing.activeBlockId,
+      };
+
+      room.presence.set(socket.id, updatedUser);
+      socket.data.user = {
+        userId: updatedUser.userId,
+        name: updatedUser.name,
+        color: updatedUser.color,
+      };
+      emitPresence(docId);
+    });
+
+    socket.on('block:lock', (payload = {}) => {
+      const docId = socket.data.docId;
+      const blockId = payload.blockId;
+      if (!docId || typeof blockId !== 'string' || !blockId) return;
+
+      const user = socket.data.user || {
+        userId: socket.id,
+        name: 'Collaborator',
+        color: pickColor(socket.id),
+      };
+
+      const lockResult = lockManager.acquireLock(docId, blockId, socket.id, user);
+      if (!lockResult.ok) {
+        socket.emit('block:lock-denied', {
+          blockId,
+          holder: lockResult.holder,
+        });
+        return;
+      }
+
+      emitLocks(docId);
+    });
+
+    socket.on('block:unlock', (payload = {}) => {
+      const docId = socket.data.docId;
+      const blockId = payload.blockId;
+      if (!docId || typeof blockId !== 'string' || !blockId) return;
+
+      if (lockManager.releaseLock(docId, blockId, socket.id)) {
+        emitLocks(docId);
+      }
+    });
+
+    socket.on('doc:flush', async () => {
+      const docId = socket.data.docId;
+      if (!docId) return;
+      const room = rooms.get(docId);
+      if (!room) return;
+      room.dirty = true;
+      await persistRoom(docId);
+    });
+
+    socket.on('disconnect', async () => {
+      const released = lockManager.releaseAllForSocket(socket.id);
+      for (const { docId } of released) {
+        emitLocks(docId);
+      }
+
+      const docId = socket.data.docId;
+      if (!docId) return;
+
+      const room = rooms.get(docId);
+      if (!room) return;
+
+      room.sockets.delete(socket.id);
+      room.presence.delete(socket.id);
+      emitPresence(docId);
+
+      if (room.sockets.size === 0) {
+        await persistRoom(docId);
+        if (room.sockets.size === 0) {
+          room.ydoc.destroy();
+          rooms.delete(docId);
+        }
+      }
+    });
+  });
+
+  return {
+    io,
+    lockManager,
+    rooms,
+    persistRoom,
+  };
+}

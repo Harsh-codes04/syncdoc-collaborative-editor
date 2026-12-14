@@ -1,3 +1,5 @@
+import DOMPurify from 'dompurify';
+
 export const BLOCK_TYPES = {
   HEADING: 'heading',
   PARAGRAPH: 'paragraph',
@@ -35,11 +37,24 @@ export const CODE_LANGUAGES = [
   'markdown',
 ];
 
+export function sanitizeClientText(value) {
+  if (value === undefined || value === null) return '';
+  const text = String(value);
+  if (typeof window === 'undefined' || typeof DOMPurify?.sanitize !== 'function') {
+    return text.replace(/<\s*\/?\s*script\b[^>]*>/gi, '');
+  }
+  const frag = DOMPurify.sanitize(text, {
+    ALLOWED_TAGS: [],
+    ALLOWED_ATTR: [],
+    RETURN_DOM_FRAGMENT: true,
+  });
+  return frag.textContent || '';
+}
+
 function generateBlockId() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
-  // RFC4122 v4 fallback for non-secure contexts
   return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (char) => {
     const rand = (Math.random() * 16) | 0;
     const value = char === 'x' ? rand : (rand & 0x3) | 0x8;
@@ -203,6 +218,56 @@ export function deleteBlockFromTree(nodes, targetBlockId, parentId = null) {
   });
 
   return changed ? next : nodes;
+}
+
+function shallowEqualObject(a = {}, b = {}) {
+  const keysA = Object.keys(a);
+  const keysB = Object.keys(b);
+  if (keysA.length !== keysB.length) return false;
+  return keysA.every((key) => a[key] === b[key]);
+}
+
+/**
+ * Reconciles incoming CRDT-extracted AST trees with the previous React state so
+ * untouched sibling blocks keep identical references and avoid re-rendering.
+ */
+export function reconcileAstWithPrev(prevNodes = [], nextNodes = []) {
+  const prevById = new Map(prevNodes.map((node) => [node.blockId, node]));
+  let anyChanged = prevNodes.length !== nextNodes.length;
+
+  const reconciled = nextNodes.map((nextNode, index) => {
+    const prevNode = prevById.get(nextNode.blockId);
+    if (!prevNode) {
+      anyChanged = true;
+      return nextNode;
+    }
+
+    const nextChildren = reconcileAstWithPrev(
+      prevNode.children || [],
+      nextNode.children || []
+    );
+
+    const sameFields =
+      prevNode.type === nextNode.type &&
+      prevNode.content === nextNode.content &&
+      (prevNode.parentId ?? null) === (nextNode.parentId ?? null) &&
+      prevNode.order === nextNode.order &&
+      shallowEqualObject(prevNode.attributes, nextNode.attributes) &&
+      nextChildren === (prevNode.children || []);
+
+    if (sameFields) {
+      if (prevNodes[index] !== prevNode) anyChanged = true;
+      return prevNode;
+    }
+
+    anyChanged = true;
+    return {
+      ...nextNode,
+      children: nextChildren,
+    };
+  });
+
+  return anyChanged ? reconciled : prevNodes;
 }
 
 export function countAstBlocks(nodes = []) {

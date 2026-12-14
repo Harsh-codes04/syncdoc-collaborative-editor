@@ -1,5 +1,10 @@
 import mongoose from 'mongoose';
-import { BLOCK_TYPES, validateAndNormalizeAst } from '../utils/astValidator.js';
+import {
+  AstValidationError,
+  BLOCK_TYPES,
+  validateAndNormalizeAst,
+} from '../utils/astValidator.js';
+import { sanitizeAstBlocks, sanitizePlainText } from '../utils/sanitizer.js';
 
 const BlockNodeSchema = new mongoose.Schema(
   {
@@ -52,6 +57,21 @@ const DocumentSchema = new mongoose.Schema(
       trim: true,
       default: 'Anonymous',
     },
+    visibility: {
+      type: String,
+      enum: ['workspace', 'private'],
+      default: 'workspace',
+    },
+    accessKeyHash: {
+      type: String,
+      select: false,
+      default: null,
+    },
+    accessSalt: {
+      type: String,
+      select: false,
+      default: null,
+    },
     rootBlocks: {
       type: [BlockNodeSchema],
       default: () => [],
@@ -64,10 +84,34 @@ const DocumentSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+    toJSON: {
+      transform(_doc, ret) {
+        delete ret.__v;
+        delete ret.accessKeyHash;
+        delete ret.accessSalt;
+        return ret;
+      },
+    },
+    toObject: {
+      transform(_doc, ret) {
+        delete ret.__v;
+        delete ret.accessKeyHash;
+        delete ret.accessSalt;
+        return ret;
+      },
+    },
   }
 );
 
 DocumentSchema.pre('save', async function () {
+  this.title = sanitizePlainText(this.title).trim() || 'Untitled Technical Spec';
+  this.owner = sanitizePlainText(this.owner).trim() || 'Anonymous';
+
+  if (this.visibility === 'private' && (!this.accessKeyHash || !this.accessSalt)) {
+    throw new AstValidationError('Private documents require an access key');
+  }
+
+  sanitizeAstBlocks(this.rootBlocks);
   validateAndNormalizeAst(this.rootBlocks);
   this.markModified('rootBlocks');
 });

@@ -5,6 +5,7 @@ import {
   Copy,
   Info,
   List,
+  Lock,
   Plus,
   Quote,
   Trash2,
@@ -36,14 +37,22 @@ function BlockRenderer({
   node,
   depth = 0,
   parentType = null,
+  locks = {},
+  currentUserId = '',
   newlyCreatedIdRef,
   onUpdate,
   onAddAfter,
   onAddChild,
   onDelete,
+  onFocusBlock,
+  onBlurBlock,
 }) {
   const textareaRef = useRef(null);
   const [copied, setCopied] = useState(false);
+
+  const lockInfo = locks[node.blockId] || null;
+  const isLockedByOther = Boolean(lockInfo && lockInfo.userId !== currentUserId);
+  const isLockedBySelf = Boolean(lockInfo && lockInfo.userId === currentUserId);
 
   const headingLevel = [1, 2, 3].includes(node.attributes?.level)
     ? node.attributes.level
@@ -75,13 +84,24 @@ function BlockRenderer({
     }
   }
 
+  function handleFieldFocus() {
+    onFocusBlock?.(node.blockId);
+  }
+
+  function handleFieldBlur() {
+    onBlurBlock?.(node.blockId);
+  }
+
   function renderEditorInput() {
     if (node.type === BLOCK_TYPES.HEADING) {
       return (
         <textarea
           ref={textareaRef}
           rows={1}
+          readOnly={isLockedByOther}
           value={node.content}
+          onFocus={handleFieldFocus}
+          onBlur={handleFieldBlur}
           onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
           placeholder={`Heading ${headingLevel}`}
           aria-label={`Heading level ${headingLevel} block`}
@@ -101,13 +121,14 @@ function BlockRenderer({
               </label>
               <select
                 id={`lang-${node.blockId}`}
+                disabled={isLockedByOther}
                 value={codeLanguage}
                 onChange={(e) =>
                   onUpdate(node.blockId, {
                     attributes: { language: e.target.value },
                   })
                 }
-                className="rounded bg-slate-800 px-2 py-0.5 text-xs font-medium text-indigo-200 border border-slate-700"
+                className="rounded bg-slate-800 px-2 py-0.5 text-xs font-medium text-indigo-200 border border-slate-700 disabled:opacity-60"
               >
                 {CODE_LANGUAGES.map((lang) => (
                   <option key={lang} value={lang}>
@@ -138,8 +159,11 @@ function BlockRenderer({
           <textarea
             ref={textareaRef}
             rows={3}
+            readOnly={isLockedByOther}
             spellCheck={false}
             value={node.content}
+            onFocus={handleFieldFocus}
+            onBlur={handleFieldBlur}
             onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
             placeholder="// Write code snippet..."
             aria-label="Code block"
@@ -160,7 +184,10 @@ function BlockRenderer({
             <textarea
               ref={textareaRef}
               rows={1}
+              readOnly={isLockedByOther}
               value={node.content}
+              onFocus={handleFieldFocus}
+              onBlur={handleFieldBlur}
               onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
               placeholder="Callout summary or architectural note..."
               aria-label="Callout block"
@@ -183,7 +210,10 @@ function BlockRenderer({
             <textarea
               ref={textareaRef}
               rows={1}
+              readOnly={isLockedByOther}
               value={node.content}
+              onFocus={handleFieldFocus}
+              onBlur={handleFieldBlur}
               onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
               placeholder="Quoted rationale or reference..."
               aria-label="Quote block"
@@ -218,7 +248,10 @@ function BlockRenderer({
             <textarea
               ref={textareaRef}
               rows={1}
+              readOnly={isLockedByOther}
               value={node.content}
+              onFocus={handleFieldFocus}
+              onBlur={handleFieldBlur}
               onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
               placeholder="List item..."
               aria-label="List item block"
@@ -234,7 +267,10 @@ function BlockRenderer({
       <textarea
         ref={textareaRef}
         rows={1}
+        readOnly={isLockedByOther}
         value={node.content}
+        onFocus={handleFieldFocus}
+        onBlur={handleFieldBlur}
         onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
         placeholder="Write specification text..."
         aria-label="Paragraph block"
@@ -256,11 +292,15 @@ function BlockRenderer({
             node={child}
             depth={depth + 1}
             parentType={node.type}
+            locks={locks}
+            currentUserId={currentUserId}
             newlyCreatedIdRef={newlyCreatedIdRef}
             onUpdate={onUpdate}
             onAddAfter={onAddAfter}
             onAddChild={onAddChild}
             onDelete={onDelete}
+            onFocusBlock={onFocusBlock}
+            onBlurBlock={onBlurBlock}
           />
         ))}
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -290,12 +330,23 @@ function BlockRenderer({
 
   return (
     <div
-      className="group relative rounded-xl border border-transparent hover:border-slate-200/80 focus-within:border-indigo-200/80 bg-white/70 hover:bg-white focus-within:bg-white px-3 py-2.5 transition-colors"
+      style={
+        isLockedByOther
+          ? { borderColor: lockInfo.color }
+          : isLockedBySelf
+            ? { borderColor: '#818cf8' }
+            : undefined
+      }
+      className={`group relative rounded-xl border px-3 py-2.5 transition-colors ${
+        isLockedByOther
+          ? 'bg-amber-50/40'
+          : 'border-transparent hover:border-slate-200/80 focus-within:border-indigo-200/80 bg-white/70 hover:bg-white focus-within:bg-white'
+      }`}
       data-block-id={node.blockId}
       data-block-type={node.type}
     >
       <div className="flex items-center justify-between gap-2 mb-1.5">
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">
             {TYPE_LABELS[node.type] || node.type}
             {node.type === BLOCK_TYPES.HEADING ? ` H${headingLevel}` : ''}
@@ -313,11 +364,12 @@ function BlockRenderer({
                 <button
                   key={lvl}
                   type="button"
+                  disabled={isLockedByOther}
                   aria-pressed={headingLevel === lvl}
                   onClick={() =>
                     onUpdate(node.blockId, { attributes: { level: lvl } })
                   }
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors ${
+                  className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
                     headingLevel === lvl
                       ? 'bg-indigo-600 text-white'
                       : 'text-slate-600 hover:bg-slate-200/70'
@@ -328,13 +380,23 @@ function BlockRenderer({
               ))}
             </div>
           )}
+          {isLockedByOther && (
+            <span
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-white shadow-2xs"
+              style={{ backgroundColor: lockInfo.color }}
+            >
+              <Lock className="w-3 h-3" aria-hidden="true" />
+              <span>Editing: {lockInfo.name}</span>
+            </span>
+          )}
         </div>
 
         <button
           type="button"
+          disabled={isLockedByOther}
           onClick={() => onDelete(node.blockId)}
           aria-label={`Delete ${TYPE_LABELS[node.type] || 'block'} block`}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-rose-50 hover:text-rose-600 opacity-50 group-hover:opacity-100 group-focus-within:opacity-100 transition-all"
+          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-rose-50 hover:text-rose-600 opacity-50 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition-all"
         >
           <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
           <span className="sr-only sm:not-sr-only">Delete</span>
@@ -351,11 +413,15 @@ function BlockRenderer({
               node={child}
               depth={depth + 1}
               parentType={node.type}
+              locks={locks}
+              currentUserId={currentUserId}
               newlyCreatedIdRef={newlyCreatedIdRef}
               onUpdate={onUpdate}
               onAddAfter={onAddAfter}
               onAddChild={onAddChild}
               onDelete={onDelete}
+              onFocusBlock={onFocusBlock}
+              onBlurBlock={onBlurBlock}
             />
           ))}
         </div>
@@ -378,4 +444,28 @@ function BlockRenderer({
   );
 }
 
-export default memo(BlockRenderer);
+function areBlockPropsEqual(prev, next) {
+  if (prev.node !== next.node) return false;
+  if (prev.depth !== next.depth) return false;
+  if (prev.parentType !== next.parentType) return false;
+  if (prev.currentUserId !== next.currentUserId) return false;
+
+  const prevLock = prev.locks?.[prev.node.blockId];
+  const nextLock = next.locks?.[next.node.blockId];
+  if (prevLock !== nextLock) return false;
+
+  if (prev.node.children?.length > 0 && prev.locks !== next.locks) {
+    return false;
+  }
+
+  return (
+    prev.onUpdate === next.onUpdate &&
+    prev.onAddAfter === next.onAddAfter &&
+    prev.onAddChild === next.onAddChild &&
+    prev.onDelete === next.onDelete &&
+    prev.onFocusBlock === next.onFocusBlock &&
+    prev.onBlurBlock === next.onBlurBlock
+  );
+}
+
+export default memo(BlockRenderer, areBlockPropsEqual);
