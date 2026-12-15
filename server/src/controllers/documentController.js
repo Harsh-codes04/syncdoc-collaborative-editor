@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import Document from '../models/Document.js';
 import { countBlocks } from '../utils/astValidator.js';
+import { exportDocumentAst } from '../utils/documentExporter.js';
 import {
   hashAccessKey,
   sanitizePlainText,
@@ -221,4 +222,26 @@ export async function deleteDocument(req, res) {
 
   await Document.findByIdAndDelete(result.document._id);
   res.json({ message: 'Document deleted', _id: result.document._id });
+}
+
+export async function exportDocument(req, res) {
+  const result = await authorizeDocumentAccess(
+    req.params.id,
+    req.get('x-doc-access-key')
+  );
+  if (result.errorStatus) {
+    return res.status(result.errorStatus).json({
+      error: result.errorMessage,
+      ...(result.requiresKey ? { requiresKey: true } : {}),
+    });
+  }
+
+  const format = typeof req.query?.format === 'string' ? req.query.format : 'html';
+  const exported = exportDocumentAst(result.document.toJSON(), format);
+
+  res.setHeader('Content-Type', exported.contentType);
+  res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'no-store');
+  res.send(exported.buffer);
 }

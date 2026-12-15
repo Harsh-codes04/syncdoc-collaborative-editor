@@ -7,7 +7,7 @@
   "scripts": {
     "start": "node src/index.js",
     "dev": "nodemon src/index.js",
-    "test:unit": "node --test tests/astValidator.test.js tests/realtimeAndSecurityUnit.test.js tests/markdownMapper.test.js tests/crdtStress10Clients.test.js",
+    "test:unit": "node --test tests/astValidator.test.js tests/realtimeAndSecurityUnit.test.js tests/markdownMapper.test.js tests/exportPipeline.test.js tests/crdtStress10Clients.test.js",
     "test:integration": "node --test tests/documentApi.test.js tests/securityAndPrivacy.test.js tests/realtimeSync.test.js",
     "test": "node --test tests/*.test.js"
   },
