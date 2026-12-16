@@ -2,7 +2,7 @@ import { Server } from 'socket.io';
 import * as Y from 'yjs';
 import Document from '../models/Document.js';
 import { authorizeDocumentAccess } from '../controllers/documentController.js';
-import { sanitizePlainText } from '../utils/sanitizer.js';
+import { sanitizePlainText, sanitizeSelectionBounds } from '../utils/sanitizer.js';
 import { getAllowedOrigins } from '../app.js';
 import { BlockLockManager } from './blockLockManager.js';
 import { extractAstFromYDoc, populateYDocFromAst } from './yjsAstBridge.js';
@@ -183,6 +183,7 @@ export function attachSyncGateway(httpServer, options = {}) {
         name: displayName,
         color: userColor,
         activeBlockId: null,
+        selection: null,
       });
 
       socket.join(`doc:${docId}`);
@@ -235,13 +236,25 @@ export function attachSyncGateway(httpServer, options = {}) {
           ? sanitizePlainText(payload.name).trim().slice(0, 40) || existing.name
           : existing.name;
 
+      const nextSelection =
+        payload.selection === undefined
+          ? existing.selection ?? null
+          : payload.selection === null
+            ? null
+            : sanitizeSelectionBounds(payload.selection);
+
+      const nextActiveBlockId =
+        payload.activeBlockId === null || typeof payload.activeBlockId === 'string'
+          ? payload.activeBlockId
+          : payload.selection !== undefined
+            ? nextSelection?.blockId ?? null
+            : existing.activeBlockId;
+
       const updatedUser = {
         ...existing,
         name: nextName,
-        activeBlockId:
-          payload.activeBlockId === null || typeof payload.activeBlockId === 'string'
-            ? payload.activeBlockId
-            : existing.activeBlockId,
+        activeBlockId: nextActiveBlockId,
+        selection: nextSelection,
       };
 
       room.presence.set(socket.id, updatedUser);

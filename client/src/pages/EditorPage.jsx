@@ -8,6 +8,7 @@ import {
   EyeOff,
   GitFork,
   KeyRound,
+  Layers,
   Lock,
   Plus,
   Save,
@@ -32,30 +33,61 @@ import {
   reconcileAstWithPrev,
   updateBlockInTree,
 } from '../types/ast.js';
+import {
+  createNodeSelectionState,
+  formatAstPathLabel,
+  getAdjacentAstNodeTarget,
+  reconcileSelectionAfterAstChange,
+} from '../types/cursorBounds.js';
 
-function AstOutlineNode({ node, depth = 0 }) {
+function AstOutlineNode({
+  node,
+  depth = 0,
+  activeBlockId = null,
+  activeSelection = null,
+  onSelectNode,
+}) {
+  const isActive = activeBlockId === node.blockId;
   return (
     <li className="text-xs">
-      <div
-        className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-slate-100"
+      <button
+        type="button"
+        onClick={() => onSelectNode?.(node.blockId)}
+        aria-current={isActive ? 'location' : undefined}
+        className={`w-full flex items-center justify-between gap-2 rounded px-2 py-1 text-left transition-colors ${
+          isActive
+            ? 'bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200'
+            : 'hover:bg-slate-100 text-slate-600'
+        }`}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
       >
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700">
             {node.type}
           </span>
-          <span className="truncate text-slate-600">
+          <span className="truncate">
             {node.content?.trim() || '(empty)'}
           </span>
         </div>
         <span className="shrink-0 font-mono text-[10px] text-slate-400">
-          #{node.order}
+          {isActive && activeSelection
+            ? activeSelection.isCollapsed
+              ? `${activeSelection.line}:${activeSelection.column}`
+              : `[${activeSelection.start}..${activeSelection.end}]`
+            : `#${node.order}`}
         </span>
-      </div>
+      </button>
       {node.children?.length > 0 && (
         <ul>
           {node.children.map((child) => (
-            <AstOutlineNode key={child.blockId} node={child} depth={depth + 1} />
+            <AstOutlineNode
+              key={child.blockId}
+              node={child}
+              depth={depth + 1}
+              activeBlockId={activeBlockId}
+              activeSelection={activeSelection}
+              onSelectNode={onSelectNode}
+            />
           ))}
         </ul>
       )}
@@ -79,8 +111,12 @@ export default function EditorPage() {
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [showOutline, setShowOutline] = useState(false);
+  const [activeSelection, setActiveSelection] = useState(null);
 
   const newlyCreatedIdRef = useRef(null);
+  const rootBlocksRef = useRef(rootBlocks);
+  const blockInputRefs = useRef(new Map());
+  rootBlocksRef.current = rootBlocks;
 
   useEffect(() => {
     let active = true;
@@ -121,7 +157,13 @@ export default function EditorPage() {
   const handleRemoteSync = useCallback((remoteAst, remoteVersion) => {
     if (!remoteAst) return;
     setTitle(remoteAst.title || 'Untitled Technical Spec');
-    setRootBlocks((prev) => reconcileAstWithPrev(prev, remoteAst.rootBlocks || []));
+    const prevBlocks = rootBlocksRef.current;
+    const nextBlocks = reconcileAstWithPrev(prevBlocks, remoteAst.rootBlocks || []);
+    rootBlocksRef.current = nextBlocks;
+    setRootBlocks(nextBlocks);
+    setActiveSelection((prevSel) =>
+      reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks)
+    );
     if (typeof remoteVersion === 'number') {
       setVersion(remoteVersion);
     }
@@ -152,6 +194,7 @@ export default function EditorPage() {
     lockNotice,
     requestBlockLock,
     releaseBlockLock,
+    syncPresenceSelection,
     syncLocalTitle,
     syncLocalBlockPatch,
     syncLocalInsertAfter,
@@ -227,14 +270,80 @@ export default function EditorPage() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [handleSave, saving, loading, requiresUnlock]);
 
+  const registerBlockInputRef = useCallback((blockId, element) => {
+    if (!blockId) return;
+    if (element) {
+      blockInputRefs.current.set(blockId, element);
+    } else {
+      blockInputRefs.current.delete(blockId);
+    }
+  }, []);
+
+  const handleSelectionChange = useCallback(
+    (blockId, start, end, direction = 'none') => {
+      const nextSelection = createNodeSelectionState(
+        rootBlocksRef.current,
+        blockId,
+        start,
+        end,
+        direction
+      );
+      setActiveSelection(nextSelection);
+      syncPresenceSelection(nextSelection);
+    },
+    [syncPresenceSelection]
+  );
+
+  const focusBlockAtOffset = useCallback(
+    (blockId, start = 0, end = start, direction = 'none') => {
+      const targetEl = blockInputRefs.current.get(blockId);
+      if (!targetEl) return false;
+      targetEl.focus();
+      const maxLen = targetEl.value?.length ?? 0;
+      const safeStart = Math.max(0, Math.min(maxLen, start));
+      const safeEnd = Math.max(0, Math.min(maxLen, end));
+      targetEl.setSelectionRange(safeStart, safeEnd, direction);
+      if (typeof targetEl.scrollIntoView === 'function') {
+        targetEl.scrollIntoView({ block: 'nearest' });
+      }
+      handleSelectionChange(blockId, safeStart, safeEnd, direction);
+      return true;
+    },
+    [handleSelectionChange]
+  );
+
+  const handleNavigateAcrossBlocks = useCallback(
+    (blockId, direction, event) => {
+      const target = getAdjacentAstNodeTarget(rootBlocksRef.current, blockId, direction);
+      if (!target) return;
+      if (focusBlockAtOffset(target.blockId, target.offset, target.offset)) {
+        event?.preventDefault();
+      }
+    },
+    [focusBlockAtOffset]
+  );
+
   const handleUpdateBlock = useCallback(
-    (blockId, patch) => {
+    (blockId, patch, selStart, selEnd, selDirection) => {
       syncLocalBlockPatch(blockId, patch);
-      setRootBlocks((prev) => updateBlockInTree(prev, blockId, patch));
+      const nextBlocks = updateBlockInTree(rootBlocksRef.current, blockId, patch);
+      rootBlocksRef.current = nextBlocks;
+      setRootBlocks(nextBlocks);
+      if (selStart !== undefined) {
+        const nextSelection = createNodeSelectionState(
+          nextBlocks,
+          blockId,
+          selStart,
+          selEnd ?? selStart,
+          selDirection || 'none'
+        );
+        setActiveSelection(nextSelection);
+        syncPresenceSelection(nextSelection);
+      }
       setIsDirty(true);
       setStatusMessage('');
     },
-    [syncLocalBlockPatch]
+    [syncLocalBlockPatch, syncPresenceSelection]
   );
 
   const handleAddBlockAfter = useCallback(
@@ -242,7 +351,9 @@ export default function EditorPage() {
       const newBlock = createBlockNode(newType);
       newlyCreatedIdRef.current = newBlock.blockId;
       syncLocalInsertAfter(afterBlockId, newBlock);
-      setRootBlocks((prev) => insertBlockAfterInTree(prev, afterBlockId, newBlock));
+      const nextBlocks = insertBlockAfterInTree(rootBlocksRef.current, afterBlockId, newBlock);
+      rootBlocksRef.current = nextBlocks;
+      setRootBlocks(nextBlocks);
       setIsDirty(true);
       setStatusMessage('');
     },
@@ -254,7 +365,9 @@ export default function EditorPage() {
       const newBlock = createBlockNode(newType, parentBlockId);
       newlyCreatedIdRef.current = newBlock.blockId;
       syncLocalAppendChild(parentBlockId, newBlock);
-      setRootBlocks((prev) => appendChildBlockInTree(prev, parentBlockId, newBlock));
+      const nextBlocks = appendChildBlockInTree(rootBlocksRef.current, parentBlockId, newBlock);
+      rootBlocksRef.current = nextBlocks;
+      setRootBlocks(nextBlocks);
       setIsDirty(true);
       setStatusMessage('');
     },
@@ -264,11 +377,21 @@ export default function EditorPage() {
   const handleDeleteBlock = useCallback(
     (blockId) => {
       syncLocalDelete(blockId);
-      setRootBlocks((prev) => deleteBlockFromTree(prev, blockId));
+      const prevBlocks = rootBlocksRef.current;
+      const nextBlocks = deleteBlockFromTree(prevBlocks, blockId);
+      rootBlocksRef.current = nextBlocks;
+      setRootBlocks(nextBlocks);
+      setActiveSelection((prevSel) => {
+        const nextSel = reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks);
+        if (prevSel?.blockId === blockId) {
+          syncPresenceSelection(null);
+        }
+        return nextSel;
+      });
       setIsDirty(true);
       setStatusMessage('');
     },
-    [syncLocalDelete]
+    [syncLocalDelete, syncPresenceSelection]
   );
 
   function handleAppendRootBlock(type) {
@@ -574,25 +697,74 @@ export default function EditorPage() {
                   </div>
                 </div>
               ) : (
-                <div className="space-y-3">
-                  {rootBlocks.map((node) => (
-                    <BlockRenderer
-                      key={node.blockId}
-                      node={node}
-                      depth={0}
-                      parentType={null}
-                      locks={locks}
-                      currentUserId={currentUserId}
-                      newlyCreatedIdRef={newlyCreatedIdRef}
-                      onUpdate={handleUpdateBlock}
-                      onAddAfter={handleAddBlockAfter}
-                      onAddChild={handleAddChildBlock}
-                      onDelete={handleDeleteBlock}
-                      onFocusBlock={requestBlockLock}
-                      onBlurBlock={releaseBlockLock}
-                    />
-                  ))}
-                </div>
+                <>
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    aria-label="Active AST cursor and selection bounds"
+                    className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-600"
+                  >
+                    {activeSelection ? (
+                      <>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 border border-indigo-200">
+                            <Layers className="h-3 w-3" aria-hidden="true" />
+                            <span>
+                              Node #{formatAstPathLabel(activeSelection.pathIndices)}
+                            </span>
+                          </span>
+                          <span className="font-medium text-slate-800 capitalize">
+                            {activeSelection.nodeType}
+                          </span>
+                          <span className="text-slate-400">·</span>
+                          <span className="font-mono text-[11px] text-slate-500">
+                            Depth {activeSelection.depth} ({activeSelection.flatIndex + 1}/
+                            {activeSelection.totalNodes})
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
+                          <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-700">
+                            Ln {activeSelection.line}, Col {activeSelection.column}
+                          </span>
+                          <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-700">
+                            {activeSelection.isCollapsed
+                              ? `Caret ${activeSelection.start}/${activeSelection.contentLength}`
+                              : `Bounds [${activeSelection.start}..${activeSelection.end}] (${activeSelection.selectionLength} chars)`}
+                          </span>
+                        </div>
+                      </>
+                    ) : (
+                      <span className="text-slate-500">
+                        Focus any AST block to track active cursor &amp; selection bounds (Arrow keys navigate across nodes).
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="space-y-3">
+                    {rootBlocks.map((node) => (
+                      <BlockRenderer
+                        key={node.blockId}
+                        node={node}
+                        depth={0}
+                        parentType={null}
+                        locks={locks}
+                        currentUserId={currentUserId}
+                        activeSelection={activeSelection}
+                        collaborators={collaborators}
+                        newlyCreatedIdRef={newlyCreatedIdRef}
+                        registerBlockInputRef={registerBlockInputRef}
+                        onUpdate={handleUpdateBlock}
+                        onAddAfter={handleAddBlockAfter}
+                        onAddChild={handleAddChildBlock}
+                        onDelete={handleDeleteBlock}
+                        onFocusBlock={requestBlockLock}
+                        onBlurBlock={releaseBlockLock}
+                        onSelectionChange={handleSelectionChange}
+                        onNavigateAcrossBlocks={handleNavigateAcrossBlocks}
+                      />
+                    ))}
+                  </div>
+                </>
               )}
             </section>
 
@@ -614,7 +786,13 @@ export default function EditorPage() {
                 ) : (
                   <ul className="space-y-0.5 max-h-[70vh] overflow-y-auto">
                     {rootBlocks.map((node) => (
-                      <AstOutlineNode key={node.blockId} node={node} />
+                      <AstOutlineNode
+                        key={node.blockId}
+                        node={node}
+                        activeBlockId={activeSelection?.blockId || null}
+                        activeSelection={activeSelection}
+                        onSelectNode={(targetId) => focusBlockAtOffset(targetId, 0, 0)}
+                      />
                     ))}
                   </ul>
                 )}

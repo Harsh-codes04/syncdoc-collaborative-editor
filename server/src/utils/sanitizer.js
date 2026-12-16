@@ -63,6 +63,49 @@ export function sanitizeAstBlocks(blocks = []) {
   }
 }
 
+const MAX_SELECTION_OFFSET = 100_000;
+const VALID_SELECTION_DIRECTIONS = new Set(['forward', 'backward', 'none']);
+
+export function sanitizeSelectionBounds(rawSelection) {
+  if (!rawSelection || typeof rawSelection !== 'object' || Array.isArray(rawSelection)) {
+    return null;
+  }
+
+  const blockId = sanitizePlainText(rawSelection.blockId).trim().slice(0, 64);
+  if (!blockId) {
+    return null;
+  }
+
+  const clampBound = (value) => {
+    const num = Number(value);
+    if (!Number.isFinite(num)) return 0;
+    return Math.max(0, Math.min(MAX_SELECTION_OFFSET, Math.trunc(num)));
+  };
+
+  const clampPosInt = (value) => {
+    const num = Number(value);
+    if (!Number.isFinite(num) || num < 1) return 1;
+    return Math.min(MAX_SELECTION_OFFSET, Math.trunc(num));
+  };
+
+  const a = clampBound(rawSelection.start);
+  const b = clampBound(rawSelection.end ?? a);
+  const start = Math.min(a, b);
+  const end = Math.max(a, b);
+  const direction = VALID_SELECTION_DIRECTIONS.has(rawSelection.direction)
+    ? rawSelection.direction
+    : 'none';
+
+  return {
+    blockId,
+    start,
+    end,
+    direction,
+    line: clampPosInt(rawSelection.line),
+    column: clampPosInt(rawSelection.column),
+  };
+}
+
 export function hashAccessKey(rawKey) {
   const salt = crypto.randomBytes(16).toString('hex');
   const hash = crypto.scryptSync(rawKey, salt, 32).toString('hex');

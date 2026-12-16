@@ -54,6 +54,7 @@ export function useCollaborativeDoc({
 
   const ydocRef = useRef(null);
   const socketRef = useRef(null);
+  const lastSelectionKeyRef = useRef('');
   const onRemoteSyncRef = useRef(onRemoteSync);
   const onPersistedRef = useRef(onPersisted);
   const onErrorRef = useRef(onError);
@@ -173,7 +174,40 @@ export function useCollaborativeDoc({
   const releaseBlockLock = useCallback((blockId) => {
     if (!socketRef.current?.connected || !blockId) return;
     socketRef.current.emit('block:unlock', { blockId });
-    socketRef.current.emit('presence:update', { activeBlockId: null });
+    lastSelectionKeyRef.current = '';
+    socketRef.current.emit('presence:update', {
+      activeBlockId: null,
+      selection: null,
+    });
+  }, []);
+
+  const syncPresenceSelection = useCallback((selection) => {
+    if (!socketRef.current?.connected) return;
+    if (!selection || !selection.blockId) {
+      if (lastSelectionKeyRef.current === 'null') return;
+      lastSelectionKeyRef.current = 'null';
+      socketRef.current.emit('presence:update', {
+        activeBlockId: null,
+        selection: null,
+      });
+      return;
+    }
+
+    const key = `${selection.blockId}:${selection.start}:${selection.end}:${selection.direction}`;
+    if (lastSelectionKeyRef.current === key) return;
+    lastSelectionKeyRef.current = key;
+
+    socketRef.current.emit('presence:update', {
+      activeBlockId: selection.blockId,
+      selection: {
+        blockId: selection.blockId,
+        start: selection.start,
+        end: selection.end,
+        direction: selection.direction,
+        line: selection.line,
+        column: selection.column,
+      },
+    });
   }, []);
 
   const syncLocalTitle = useCallback((nextTitle) => {
@@ -230,6 +264,7 @@ export function useCollaborativeDoc({
     lockNotice,
     requestBlockLock,
     releaseBlockLock,
+    syncPresenceSelection,
     syncLocalTitle,
     syncLocalBlockPatch,
     syncLocalInsertAfter,

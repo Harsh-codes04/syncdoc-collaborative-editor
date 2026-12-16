@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   Check,
   Code2,
@@ -16,6 +16,7 @@ import {
   CONTAINER_TYPES,
   QUICK_ADD_OPTIONS,
 } from '../types/ast.js';
+import { shouldMoveAcrossAstNode } from '../types/cursorBounds.js';
 
 const HEADING_STYLES = {
   1: 'text-2xl sm:text-3xl font-bold tracking-tight text-slate-900',
@@ -33,26 +34,48 @@ const TYPE_LABELS = {
   [BLOCK_TYPES.LIST_ITEM]: 'List Item',
 };
 
+function formatRemoteSelectionBadge(collab) {
+  const sel = collab.selection;
+  if (!sel) return collab.name;
+  if (sel.start === sel.end) {
+    return `${collab.name} · Ln ${sel.line}:${sel.column}`;
+  }
+  return `${collab.name} · [${sel.start}..${sel.end}]`;
+}
+
 function BlockRenderer({
   node,
   depth = 0,
   parentType = null,
   locks = {},
   currentUserId = '',
+  activeSelection = null,
+  collaborators = [],
   newlyCreatedIdRef,
+  registerBlockInputRef,
   onUpdate,
   onAddAfter,
   onAddChild,
   onDelete,
   onFocusBlock,
   onBlurBlock,
+  onSelectionChange,
+  onNavigateAcrossBlocks,
 }) {
   const textareaRef = useRef(null);
+  const lastLocalContentRef = useRef(node.content);
   const [copied, setCopied] = useState(false);
 
   const lockInfo = locks[node.blockId] || null;
   const isLockedByOther = Boolean(lockInfo && lockInfo.userId !== currentUserId);
   const isLockedBySelf = Boolean(lockInfo && lockInfo.userId === currentUserId);
+  const isActiveBlock = activeSelection?.blockId === node.blockId;
+
+  const remotePresence = collaborators.filter(
+    (user) =>
+      user.userId !== currentUserId &&
+      (user.selection?.blockId === node.blockId || user.activeBlockId === node.blockId)
+  );
 
   const headingLevel = [1, 2, 3].includes(node.attributes?.level)
     ? node.attributes.level
@@ -61,11 +84,33 @@ function BlockRenderer({
   const isContainer = CONTAINER_TYPES.has(node.type);
 
   useEffect(() => {
+    const el = textareaRef.current;
+    registerBlockInputRef?.(node.blockId, el);
+    return () => {
+      registerBlockInputRef?.(node.blockId, null);
+    };
+  }, [node.blockId, registerBlockInputRef]);
+
+  useEffect(() => {
     if (newlyCreatedIdRef?.current === node.blockId && textareaRef.current) {
       textareaRef.current.focus();
       newlyCreatedIdRef.current = null;
     }
   }, [node.blockId, newlyCreatedIdRef]);
+
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el || !isActiveBlock || typeof document === 'undefined') {
+      lastLocalContentRef.current = node.content;
+      return;
+    }
+    if (document.activeElement === el && lastLocalContentRef.current !== node.content) {
+      const start = Math.min(activeSelection.start ?? 0, node.content.length);
+      const end = Math.min(activeSelection.end ?? start, node.content.length);
+      el.setSelectionRange(start, end, activeSelection.direction || 'none');
+    }
+    lastLocalContentRef.current = node.content;
+  }, [node.content, isActiveBlock, activeSelection]);
 
   useEffect(() => {
     const el = textareaRef.current;
@@ -84,27 +129,70 @@ function BlockRenderer({
     }
   }
 
-  function handleFieldFocus() {
+  function emitSelectionFromElement(el) {
+    if (!el || !onSelectionChange) return;
+    onSelectionChange(
+      node.blockId,
+      el.selectionStart ?? 0,
+      el.selectionEnd ?? 0,
+      el.selectionDirection || 'none'
+    );
+  }
+
+  function handleFieldFocus(e) {
     onFocusBlock?.(node.blockId);
+    emitSelectionFromElement(e.currentTarget);
   }
 
   function handleFieldBlur() {
     onBlurBlock?.(node.blockId);
   }
 
+  function handleTextareaKeyDown(e) {
+    const direction = shouldMoveAcrossAstNode(
+      e.currentTarget.value,
+      e.currentTarget.selectionStart ?? 0,
+      e.currentTarget.selectionEnd ?? 0,
+      e.key
+    );
+    if (direction) {
+      onNavigateAcrossBlocks?.(node.blockId, direction, e);
+    }
+  }
+
+  function getTextareaProps(ariaLabel) {
+    return {
+      ref: textareaRef,
+      readOnly: isLockedByOther,
+      value: node.content,
+      'aria-label': ariaLabel,
+      onFocus: handleFieldFocus,
+      onBlur: handleFieldBlur,
+      onSelect: (e) => emitSelectionFromElement(e.currentTarget),
+      onKeyUp: (e) => emitSelectionFromElement(e.currentTarget),
+      onMouseUp: (e) => emitSelectionFromElement(e.currentTarget),
+      onKeyDown: handleTextareaKeyDown,
+      onChange: (e) => {
+        const el = e.currentTarget;
+        lastLocalContentRef.current = el.value;
+        onUpdate(
+          node.blockId,
+          { content: el.value },
+          el.selectionStart ?? el.value.length,
+          el.selectionEnd ?? el.value.length,
+          el.selectionDirection || 'none'
+        );
+      },
+    };
+  }
+
   function renderEditorInput() {
     if (node.type === BLOCK_TYPES.HEADING) {
       return (
         <textarea
-          ref={textareaRef}
+          {...getTextareaProps(`Heading level ${headingLevel} block`)}
           rows={1}
-          readOnly={isLockedByOther}
-          value={node.content}
-          onFocus={handleFieldFocus}
-          onBlur={handleFieldBlur}
-          onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
           placeholder={`Heading ${headingLevel}`}
-          aria-label={`Heading level ${headingLevel} block`}
           className={`auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 focus:outline-none placeholder:text-slate-300 ${HEADING_STYLES[headingLevel]}`}
         />
       );
@@ -157,16 +245,10 @@ function BlockRenderer({
             </button>
           </div>
           <textarea
-            ref={textareaRef}
+            {...getTextareaProps('Code block')}
             rows={3}
-            readOnly={isLockedByOther}
             spellCheck={false}
-            value={node.content}
-            onFocus={handleFieldFocus}
-            onBlur={handleFieldBlur}
-            onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
             placeholder="// Write code snippet..."
-            aria-label="Code block"
             className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent px-4 py-3 font-mono text-sm leading-6 text-slate-100 border-0 focus:outline-none placeholder:text-slate-500"
           />
         </div>
@@ -182,15 +264,9 @@ function BlockRenderer({
               aria-hidden="true"
             />
             <textarea
-              ref={textareaRef}
+              {...getTextareaProps('Callout block')}
               rows={1}
-              readOnly={isLockedByOther}
-              value={node.content}
-              onFocus={handleFieldFocus}
-              onBlur={handleFieldBlur}
-              onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
               placeholder="Callout summary or architectural note..."
-              aria-label="Callout block"
               className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm sm:text-base font-medium leading-relaxed text-slate-800 focus:outline-none placeholder:text-indigo-300"
             />
           </div>
@@ -208,15 +284,9 @@ function BlockRenderer({
               aria-hidden="true"
             />
             <textarea
-              ref={textareaRef}
+              {...getTextareaProps('Quote block')}
               rows={1}
-              readOnly={isLockedByOther}
-              value={node.content}
-              onFocus={handleFieldFocus}
-              onBlur={handleFieldBlur}
-              onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
               placeholder="Quoted rationale or reference..."
-              aria-label="Quote block"
               className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base italic leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-400"
             />
           </div>
@@ -246,15 +316,9 @@ function BlockRenderer({
           />
           <div className="flex-1 min-w-0">
             <textarea
-              ref={textareaRef}
+              {...getTextareaProps('List item block')}
               rows={1}
-              readOnly={isLockedByOther}
-              value={node.content}
-              onFocus={handleFieldFocus}
-              onBlur={handleFieldBlur}
-              onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
               placeholder="List item..."
-              aria-label="List item block"
               className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-300"
             />
             {node.children?.length > 0 && renderNestedChildren('border-slate-200')}
@@ -265,15 +329,9 @@ function BlockRenderer({
 
     return (
       <textarea
-        ref={textareaRef}
+        {...getTextareaProps('Paragraph block')}
         rows={1}
-        readOnly={isLockedByOther}
-        value={node.content}
-        onFocus={handleFieldFocus}
-        onBlur={handleFieldBlur}
-        onChange={(e) => onUpdate(node.blockId, { content: e.target.value })}
         placeholder="Write specification text..."
-        aria-label="Paragraph block"
         className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-300"
       />
     );
@@ -294,13 +352,18 @@ function BlockRenderer({
             parentType={node.type}
             locks={locks}
             currentUserId={currentUserId}
+            activeSelection={activeSelection}
+            collaborators={collaborators}
             newlyCreatedIdRef={newlyCreatedIdRef}
+            registerBlockInputRef={registerBlockInputRef}
             onUpdate={onUpdate}
             onAddAfter={onAddAfter}
             onAddChild={onAddChild}
             onDelete={onDelete}
             onFocusBlock={onFocusBlock}
             onBlurBlock={onBlurBlock}
+            onSelectionChange={onSelectionChange}
+            onNavigateAcrossBlocks={onNavigateAcrossBlocks}
           />
         ))}
         <div className="flex flex-wrap items-center gap-1.5 pt-1">
@@ -333,17 +396,20 @@ function BlockRenderer({
       style={
         isLockedByOther
           ? { borderColor: lockInfo.color }
-          : isLockedBySelf
+          : isActiveBlock || isLockedBySelf
             ? { borderColor: '#818cf8' }
             : undefined
       }
       className={`group relative rounded-xl border px-3 py-2.5 transition-colors ${
         isLockedByOther
           ? 'bg-amber-50/40'
-          : 'border-transparent hover:border-slate-200/80 focus-within:border-indigo-200/80 bg-white/70 hover:bg-white focus-within:bg-white'
+          : isActiveBlock
+            ? 'bg-white ring-1 ring-indigo-100'
+            : 'border-transparent hover:border-slate-200/80 focus-within:border-indigo-200/80 bg-white/70 hover:bg-white focus-within:bg-white'
       }`}
       data-block-id={node.blockId}
       data-block-type={node.type}
+      data-active-node={isActiveBlock ? 'true' : undefined}
     >
       <div className="flex items-center justify-between gap-2 mb-1.5">
         <div className="flex flex-wrap items-center gap-2">
@@ -354,6 +420,13 @@ function BlockRenderer({
           <span className="text-[11px] font-mono text-slate-400 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
             #{node.order}
           </span>
+          {isActiveBlock && (
+            <span className="inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-700 border border-indigo-200">
+              {activeSelection.isCollapsed
+                ? `Ln ${activeSelection.line}:${activeSelection.column}`
+                : `[${activeSelection.start}..${activeSelection.end}]`}
+            </span>
+          )}
           {node.type === BLOCK_TYPES.HEADING && (
             <div
               className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
@@ -389,6 +462,23 @@ function BlockRenderer({
               <span>Editing: {lockInfo.name}</span>
             </span>
           )}
+          {remotePresence.map((collab) => (
+            <span
+              key={collab.socketId || collab.userId}
+              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium bg-white"
+              style={{
+                borderColor: collab.color || '#4f46e5',
+                color: collab.color || '#4f46e5',
+              }}
+            >
+              <span
+                className="h-1.5 w-1.5 rounded-full"
+                style={{ backgroundColor: collab.color || '#4f46e5' }}
+                aria-hidden="true"
+              />
+              <span>{formatRemoteSelectionBadge(collab)}</span>
+            </span>
+          ))}
         </div>
 
         <button
@@ -415,13 +505,18 @@ function BlockRenderer({
               parentType={node.type}
               locks={locks}
               currentUserId={currentUserId}
+              activeSelection={activeSelection}
+              collaborators={collaborators}
               newlyCreatedIdRef={newlyCreatedIdRef}
+              registerBlockInputRef={registerBlockInputRef}
               onUpdate={onUpdate}
               onAddAfter={onAddAfter}
               onAddChild={onAddChild}
               onDelete={onDelete}
               onFocusBlock={onFocusBlock}
               onBlurBlock={onBlurBlock}
+              onSelectionChange={onSelectionChange}
+              onNavigateAcrossBlocks={onNavigateAcrossBlocks}
             />
           ))}
         </div>
@@ -454,17 +549,51 @@ function areBlockPropsEqual(prev, next) {
   const nextLock = next.locks?.[next.node.blockId];
   if (prevLock !== nextLock) return false;
 
-  if (prev.node.children?.length > 0 && prev.locks !== next.locks) {
+  const prevIsActive = prev.activeSelection?.blockId === prev.node.blockId;
+  const nextIsActive = next.activeSelection?.blockId === next.node.blockId;
+  if (prevIsActive !== nextIsActive) return false;
+  if (
+    nextIsActive &&
+    (prev.activeSelection?.start !== next.activeSelection?.start ||
+      prev.activeSelection?.end !== next.activeSelection?.end ||
+      prev.activeSelection?.direction !== next.activeSelection?.direction)
+  ) {
+    return false;
+  }
+
+  const hasRemoteForNode = (list = []) =>
+    list.some(
+      (user) =>
+        user.userId !== next.currentUserId &&
+        (user.selection?.blockId === next.node.blockId ||
+          user.activeBlockId === next.node.blockId)
+    );
+  if (
+    prev.collaborators !== next.collaborators &&
+    (hasRemoteForNode(prev.collaborators) || hasRemoteForNode(next.collaborators))
+  ) {
+    return false;
+  }
+
+  if (
+    prev.node.children?.length > 0 &&
+    (prev.locks !== next.locks ||
+      prev.activeSelection !== next.activeSelection ||
+      prev.collaborators !== next.collaborators)
+  ) {
     return false;
   }
 
   return (
+    prev.registerBlockInputRef === next.registerBlockInputRef &&
     prev.onUpdate === next.onUpdate &&
     prev.onAddAfter === next.onAddAfter &&
     prev.onAddChild === next.onAddChild &&
     prev.onDelete === next.onDelete &&
     prev.onFocusBlock === next.onFocusBlock &&
-    prev.onBlurBlock === next.onBlurBlock
+    prev.onBlurBlock === next.onBlurBlock &&
+    prev.onSelectionChange === next.onSelectionChange &&
+    prev.onNavigateAcrossBlocks === next.onNavigateAcrossBlocks
   );
 }
 

@@ -10,6 +10,7 @@ import {
   sanitizeAstBlocks,
   sanitizeCodeText,
   sanitizePlainText,
+  sanitizeSelectionBounds,
   verifyAccessKey,
 } from '../src/utils/sanitizer.js';
 
@@ -148,4 +149,36 @@ test('yjsAstBridge converts nested AST to Y.Doc and merges concurrent peer updat
 
   yDocA.destroy();
   yDocB.destroy();
+});
+
+test('sanitizeSelectionBounds strips XSS from blockId and clamps cursor bounds safely', () => {
+  assert.equal(sanitizeSelectionBounds(null), null);
+  assert.equal(sanitizeSelectionBounds([]), null);
+  assert.equal(sanitizeSelectionBounds({ blockId: '<script>x()</script>' }), null);
+
+  const sanitized = sanitizeSelectionBounds({
+    blockId: '<b>block-123</b>',
+    start: 25,
+    end: -4,
+    direction: 'backward',
+    line: 0,
+    column: 9999999,
+  });
+
+  assert.deepEqual(sanitized, {
+    blockId: 'block-123',
+    start: 0,
+    end: 25,
+    direction: 'backward',
+    line: 1,
+    column: 100000,
+  });
+
+  const invalidDir = sanitizeSelectionBounds({
+    blockId: 'block-abc',
+    start: 10,
+    end: 20,
+    direction: 'sideways',
+  });
+  assert.equal(invalidDir.direction, 'none');
 });
