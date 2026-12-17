@@ -9,6 +9,9 @@ import {
   deleteBlockFromTree,
   insertBlockAfterInTree,
   reconcileAstWithPrev,
+  sanitizeAstNodesClient,
+  sanitizeClientCodeText,
+  sanitizeClientText,
   updateBlockInTree,
 } from '../src/types/ast.js';
 import {
@@ -100,4 +103,42 @@ test('yjsAstBridge merges concurrent block insertions and text patches across Y.
 
   docA.destroy();
   docB.destroy();
+});
+
+test('client XSS sanitizers strip dangerous tags, entity-decoded scripts, unsafe URIs, and sensitive keys', () => {
+  assert.equal(
+    sanitizeClientText('<script>alert(1)</script><img src=x onerror=alert(1)>Hello &lt;script&gt;x()&lt;/script&gt;World\u0000'),
+    'Hello World'
+  );
+  assert.equal(
+    sanitizeClientText('data:text/html,<script>evil()</script>Clean note'),
+    'Clean note'
+  );
+  assert.equal(
+    sanitizeClientCodeText('const x: Array<number> = []; <svg onload=alert(1)></svg>'),
+    'const x: Array<number> = []; '
+  );
+
+  const sanitized = sanitizeAstNodesClient([
+    {
+      blockId: 'b1',
+      type: BLOCK_TYPES.PARAGRAPH,
+      content: '<b>Safe</b><script>xss()</script>',
+      attributes: {
+        $where: 'bad',
+        accessKeyHash: 'secret',
+        accessSalt: 'salt',
+        note: 'javascript:alert(1)ok',
+      },
+      parentId: null,
+      order: 0,
+      children: [],
+    },
+  ]);
+
+  assert.equal(sanitized[0].content, '<b>Safe</b>');
+  assert.equal(sanitized[0].attributes.$where, undefined);
+  assert.equal(sanitized[0].attributes.accessKeyHash, undefined);
+  assert.equal(sanitized[0].attributes.accessSalt, undefined);
+  assert.equal(sanitized[0].attributes.note, 'alert(1)ok');
 });

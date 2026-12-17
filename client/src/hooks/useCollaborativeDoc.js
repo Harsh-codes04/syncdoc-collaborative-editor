@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import * as Y from 'yjs';
-import { getStoredAccessKey } from '../api/documentsApi.js';
+import { clearStoredAccessKey, getStoredAccessKey } from '../api/documentsApi.js';
 import { sanitizeClientText } from '../types/ast.js';
 import {
   applyBlockPatchToYDoc,
@@ -132,6 +132,9 @@ export function useCollaborativeDoc({
     });
 
     socket.on('sync:error', (payload) => {
+      if (payload?.requiresKey) {
+        clearStoredAccessKey(docId);
+      }
       onErrorRef.current?.(payload?.error || 'Synchronization error');
     });
 

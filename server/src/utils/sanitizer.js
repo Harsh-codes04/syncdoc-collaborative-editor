@@ -6,24 +6,49 @@ import { stripDangerousKeys } from '../middleware/security.js';
 const { window } = new JSDOM('');
 const DOMPurify = createDOMPurify(window);
 
-const UNSAFE_URI_PATTERN = /\b(?:javascript|vbscript|data:text\/html):/gi;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const UNSAFE_URI_PATTERN =
+  /\b(?:javascript|vbscript):|\bdata\s*:\s*(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
 const DANGEROUS_CODE_XSS_PATTERN =
-  /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+  /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const SENSITIVE_DOCUMENT_KEYS = new Set([
+  'accessKey',
+  'accessKeyHash',
+  'accessSalt',
+  '__v',
+]);
 
+const STRICT_PLAIN_CONFIG = {
+  ALLOWED_TAGS: [],
+  ALLOWED_ATTR: [],
+  RETURN_DOM_FRAGMENT: true,
+};
+
+/**
+ * Strips HTML/XSS payloads via strict DOMPurify passes, including entity-encoded
+ * tags (e.g. `&lt;script&gt;`) while keeping ordinary comparison prose intact.
+ */
 export function sanitizePlainText(value) {
   if (value === undefined || value === null) return '';
-  const text = String(value);
-  const fragment = DOMPurify.sanitize(text, {
-    ALLOWED_TAGS: [],
-    ALLOWED_ATTR: [],
-    RETURN_DOM_FRAGMENT: true,
-  });
-  return (fragment.textContent || '').replace(UNSAFE_URI_PATTERN, '');
+  let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    const fragment = DOMPurify.sanitize(current, STRICT_PLAIN_CONFIG);
+    const next = fragment.textContent || '';
+    if (next === current || !/<[^>]*>/.test(next)) {
+      current = next;
+      break;
+    }
+    current = next;
+  }
+
+  return current.replace(UNSAFE_URI_PATTERN, '').replace(CONTROL_CHAR_PATTERN, '');
 }
 
 export function sanitizeCodeText(value) {
   if (value === undefined || value === null) return '';
   return String(value)
+    .replace(CONTROL_CHAR_PATTERN, '')
     .replace(DANGEROUS_CODE_XSS_PATTERN, '')
     .replace(UNSAFE_URI_PATTERN, '');
 }
@@ -35,11 +60,39 @@ export function sanitizeAttributes(attributes) {
   const safeKeysObj = stripDangerousKeys(attributes);
   const cleaned = {};
   for (const [key, val] of Object.entries(safeKeysObj)) {
+    if (SENSITIVE_DOCUMENT_KEYS.has(key)) continue;
+    const safeKey = sanitizePlainText(key).trim().slice(0, 64);
+    if (!safeKey) continue;
+
     if (typeof val === 'string') {
-      cleaned[key] = sanitizePlainText(val).trim();
-    } else if (typeof val === 'number' || typeof val === 'boolean') {
-      cleaned[key] = val;
+      cleaned[safeKey] = sanitizePlainText(val).trim();
+    } else if (typeof val === 'number' && Number.isFinite(val)) {
+      cleaned[safeKey] = val;
+    } else if (typeof val === 'boolean') {
+      cleaned[safeKey] = val;
     }
+  }
+  return cleaned;
+}
+
+/**
+ * Recursively strips private credential fields from plain objects/arrays before
+ * serialization or external emission.
+ */
+export function redactSensitiveFields(value) {
+  if (Array.isArray(value)) {
+    return value.map(redactSensitiveFields);
+  }
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+
+  const cleaned = {};
+  for (const [key, entry] of Object.entries(value)) {
+    if (SENSITIVE_DOCUMENT_KEYS.has(key)) {
+      continue;
+    }
+    cleaned[key] = redactSensitiveFields(entry);
   }
   return cleaned;
 }

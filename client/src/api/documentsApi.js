@@ -30,16 +30,20 @@ export function clearStoredAccessKey(docId) {
 }
 
 async function request(path, options = {}) {
+  const { docId, ...fetchOptions } = options;
   const response = await fetch(`${API_BASE}${path}`, {
+    ...fetchOptions,
     headers: {
       'Content-Type': 'application/json',
-      ...(options.headers || {}),
+      ...(fetchOptions.headers || {}),
     },
-    ...options,
   });
 
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
+    if (docId && (response.status === 403 || data.requiresKey)) {
+      clearStoredAccessKey(docId);
+    }
     const error = new Error(data.error || `Request failed with status ${response.status}`);
     error.status = response.status;
     error.requiresKey = Boolean(data.requiresKey);
@@ -66,6 +70,7 @@ export async function createDocument(payload = {}) {
 export function fetchDocumentById(id) {
   const key = getStoredAccessKey(id);
   return request(`/api/documents/${encodeURIComponent(id)}`, {
+    docId: id,
     headers: key ? { 'x-doc-access-key': key } : {},
   });
 }
@@ -73,6 +78,7 @@ export function fetchDocumentById(id) {
 export async function unlockDocument(id, accessKey) {
   const trimmedKey = String(accessKey || '').trim();
   const data = await request(`/api/documents/${encodeURIComponent(id)}/unlock`, {
+    docId: id,
     method: 'POST',
     body: JSON.stringify({ accessKey: trimmedKey }),
   });
@@ -83,6 +89,7 @@ export async function unlockDocument(id, accessKey) {
 export function updateDocument(id, payload) {
   const key = getStoredAccessKey(id);
   return request(`/api/documents/${encodeURIComponent(id)}`, {
+    docId: id,
     method: 'PUT',
     headers: key ? { 'x-doc-access-key': key } : {},
     body: JSON.stringify(payload),
@@ -92,6 +99,7 @@ export function updateDocument(id, payload) {
 export function deleteDocument(id) {
   const key = getStoredAccessKey(id);
   return request(`/api/documents/${encodeURIComponent(id)}`, {
+    docId: id,
     method: 'DELETE',
     headers: key ? { 'x-doc-access-key': key } : {},
   });

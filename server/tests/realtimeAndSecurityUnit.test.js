@@ -4,10 +4,13 @@ import * as Y from 'yjs';
 import { v4 as uuidv4 } from 'uuid';
 import { BlockLockManager } from '../src/realtime/blockLockManager.js';
 import { extractAstFromYDoc, populateYDocFromAst } from '../src/realtime/yjsAstBridge.js';
-import { hasDangerousKey, stripDangerousKeys } from '../src/middleware/security.js';
+import { hasDangerousKey, sanitizeRequestInputs, stripDangerousKeys } from '../src/middleware/security.js';
+import { applyPrivateResponseHeaders, unlockDocument } from '../src/controllers/documentController.js';
 import {
   hashAccessKey,
+  redactSensitiveFields,
   sanitizeAstBlocks,
+  sanitizeAttributes,
   sanitizeCodeText,
   sanitizePlainText,
   sanitizeSelectionBounds,
@@ -181,4 +184,102 @@ test('sanitizeSelectionBounds strips XSS from blockId and clamps cursor bounds s
     direction: 'sideways',
   });
   assert.equal(invalidDir.direction, 'none');
+});
+
+test('strict DOMPurify checks block entity-encoded XSS, data URIs, control chars, and sensitive attribute smuggling', () => {
+  assert.equal(
+    sanitizePlainText('&lt;script&gt;alert(1)&lt;/script&gt;Clean &amp; safe'),
+    'Clean & safe'
+  );
+  assert.equal(
+    sanitizePlainText('&lt;img src=x onerror=alert(1)&gt;R&D: 1 < 2'),
+    'R&D: 1 < 2'
+  );
+  assert.equal(
+    sanitizePlainText('data:text/html,<script>alert(1)</script>payload\u0000\u0007'),
+    'payload'
+  );
+  assert.equal(
+    sanitizeCodeText('<svg onload=alert(1)></svg>const ok = Array<string>; srcdoc="<script>x</script>"'),
+    'const ok = Array<string>; '
+  );
+
+  const attrs = sanitizeAttributes({
+    language: 'typescript\u0000',
+    accessKeyHash: 'leak',
+    accessSalt: 'leak',
+    accessKey: 'leak',
+    __v: 9,
+    note: 'data:image/svg+xml,<svg onload=alert(1)></svg>safe',
+  });
+  assert.deepEqual(attrs, {
+    language: 'typescript',
+    note: 'safe',
+  });
+
+  const redacted = redactSensitiveFields({
+    _id: 'doc-1',
+    title: 'Secret',
+    accessKeyHash: 'hash',
+    accessSalt: 'salt',
+    accessKey: 'raw-key',
+    __v: 2,
+    nested: { accessKeyHash: 'nested-hash', ok: true },
+  });
+  assert.deepEqual(redacted, {
+    _id: 'doc-1',
+    title: 'Secret',
+    nested: { ok: true },
+  });
+});
+
+test('sanitizeRequestInputs rejects malformed access-key headers and applyPrivateResponseHeaders enforces no-store', async () => {
+  const headers = {};
+  const mockRes = {
+    statusCode: 200,
+    body: null,
+    setHeader(name, value) {
+      headers[name] = value;
+    },
+    status(code) {
+      this.statusCode = code;
+      return this;
+    },
+    json(payload) {
+      this.body = payload;
+      return this;
+    },
+  };
+
+  applyPrivateResponseHeaders(mockRes);
+  assert.equal(headers['Cache-Control'], 'no-store, no-cache, must-revalidate, private');
+  assert.equal(headers.Pragma, 'no-cache');
+  assert.equal(headers.Vary, 'x-doc-access-key');
+
+  let nextCalled = false;
+  sanitizeRequestInputs(
+    {
+      headers: { 'x-doc-access-key': ['k1', 'k2'] },
+      query: {},
+      params: {},
+      body: {},
+    },
+    mockRes,
+    () => {
+      nextCalled = true;
+    }
+  );
+  assert.equal(nextCalled, false);
+  assert.equal(mockRes.statusCode, 400);
+  assert.equal(mockRes.body?.error, 'Invalid access key header');
+
+  await unlockDocument(
+    {
+      params: { id: '507f1f77bcf86cd799439011' },
+      body: { accessKey: 'a'.repeat(300) },
+    },
+    mockRes
+  );
+  assert.equal(mockRes.statusCode, 400);
+  assert.equal(mockRes.body?.error, 'Invalid access key length');
 });

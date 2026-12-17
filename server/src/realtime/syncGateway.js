@@ -7,6 +7,8 @@ import { getAllowedOrigins } from '../app.js';
 import { BlockLockManager } from './blockLockManager.js';
 import { extractAstFromYDoc, populateYDocFromAst } from './yjsAstBridge.js';
 
+const MAX_YJS_UPDATE_BYTES = 1_048_576;
+
 const PRESENCE_PALETTE = [
   '#4f46e5',
   '#0891b2',
@@ -137,6 +139,11 @@ export function attachSyncGateway(httpServer, options = {}) {
   io.on('connection', (socket) => {
     socket.on('join-document', async (payload = {}) => {
       const { docId, accessKey, user } = payload;
+      if (typeof docId !== 'string' || !docId.trim()) {
+        socket.emit('sync:error', { error: 'Invalid document ID' });
+        return;
+      }
+
       const auth = await authorizeDocumentAccess(docId, accessKey);
 
       if (auth.errorStatus) {
@@ -212,6 +219,12 @@ export function attachSyncGateway(httpServer, options = {}) {
       try {
         const updateBytes =
           raw instanceof Uint8Array ? raw : new Uint8Array(Buffer.from(raw));
+        if (updateBytes.byteLength > MAX_YJS_UPDATE_BYTES) {
+          socket.emit('sync:error', {
+            error: 'CRDT update payload exceeds maximum allowed size',
+          });
+          return;
+        }
         Y.applyUpdate(room.ydoc, updateBytes, socket.id);
         socket.to(`doc:${docId}`).emit('yjs:update', {
           update: Buffer.from(updateBytes),
@@ -244,11 +257,13 @@ export function attachSyncGateway(httpServer, options = {}) {
             : sanitizeSelectionBounds(payload.selection);
 
       const nextActiveBlockId =
-        payload.activeBlockId === null || typeof payload.activeBlockId === 'string'
-          ? payload.activeBlockId
-          : payload.selection !== undefined
-            ? nextSelection?.blockId ?? null
-            : existing.activeBlockId;
+        payload.activeBlockId === null
+          ? null
+          : typeof payload.activeBlockId === 'string'
+            ? sanitizePlainText(payload.activeBlockId).trim().slice(0, 64) || null
+            : payload.selection !== undefined
+              ? nextSelection?.blockId ?? null
+              : existing.activeBlockId;
 
       const updatedUser = {
         ...existing,

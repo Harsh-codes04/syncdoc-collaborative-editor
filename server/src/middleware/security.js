@@ -1,6 +1,16 @@
 import { rateLimit } from 'express-rate-limit';
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
+
+const MAX_ACCESS_KEY_HEADER_LENGTH = 256;
 
 export function hasDangerousKey(value) {
   if (!value || typeof value !== 'object') return false;
@@ -37,6 +47,14 @@ export function stripDangerousKeys(value) {
 }
 
 export function sanitizeRequestInputs(req, res, next) {
+  const accessKeyHeader = req.headers?.['x-doc-access-key'];
+  if (
+    Array.isArray(accessKeyHeader) ||
+    (typeof accessKeyHeader === 'string' && accessKeyHeader.length > MAX_ACCESS_KEY_HEADER_LENGTH)
+  ) {
+    return res.status(400).json({ error: 'Invalid access key header' });
+  }
+
   if (hasDangerousKey(req.query) || hasDangerousKey(req.params)) {
     return res.status(400).json({ error: 'Invalid characters in request parameters' });
   }

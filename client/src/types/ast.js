@@ -37,18 +37,95 @@ export const CODE_LANGUAGES = [
   'markdown',
 ];
 
+const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const UNSAFE_URI_PATTERN =
+  /\b(?:javascript|vbscript):|\bdata\s*:\s*(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
+const FALLBACK_DANGEROUS_HTML_PATTERN =
+  /<\s*(?:script|style)\b[^>]*>[\s\S]*?<\s*\/\s*(?:script|style)\s*>|<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base|svg|img|style|form)\b[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const FALLBACK_CODE_XSS_PATTERN =
+  /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+const SENSITIVE_NODE_KEYS = new Set(['accessKey', 'accessKeyHash', 'accessSalt', '__v']);
+
+function decodeCommonEntities(text) {
+  return text
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;/g, "'")
+    .replace(/&amp;/gi, '&');
+}
+
 export function sanitizeClientText(value) {
   if (value === undefined || value === null) return '';
-  const text = String(value);
-  if (typeof window === 'undefined' || typeof DOMPurify?.sanitize !== 'function') {
-    return text.replace(/<\s*\/?\s*script\b[^>]*>/gi, '');
+  let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
+
+  if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    for (let pass = 0; pass < 3; pass += 1) {
+      const frag = DOMPurify.sanitize(current, {
+        ALLOWED_TAGS: [],
+        ALLOWED_ATTR: [],
+        RETURN_DOM_FRAGMENT: true,
+      });
+      const next = frag.textContent || '';
+      if (next === current || !/<[^>]*>/.test(next)) {
+        current = next;
+        break;
+      }
+      current = next;
+    }
+    return current.replace(UNSAFE_URI_PATTERN, '').replace(CONTROL_CHAR_PATTERN, '');
   }
-  const frag = DOMPurify.sanitize(text, {
-    ALLOWED_TAGS: [],
-    ALLOWED_ATTR: [],
-    RETURN_DOM_FRAGMENT: true,
+
+  for (let pass = 0; pass < 3; pass += 1) {
+    const stripped = current.replace(FALLBACK_DANGEROUS_HTML_PATTERN, '');
+    const decoded = decodeCommonEntities(stripped);
+    if (decoded === current || !/<[^>]*>/.test(decoded)) {
+      current = stripped;
+      break;
+    }
+    current = decoded;
+  }
+  return current.replace(UNSAFE_URI_PATTERN, '').replace(CONTROL_CHAR_PATTERN, '');
+}
+
+export function sanitizeClientCodeText(value) {
+  if (value === undefined || value === null) return '';
+  return String(value)
+    .replace(CONTROL_CHAR_PATTERN, '')
+    .replace(FALLBACK_CODE_XSS_PATTERN, '')
+    .replace(UNSAFE_URI_PATTERN, '');
+}
+
+export function sanitizeAstNodesClient(nodes = []) {
+  if (!Array.isArray(nodes)) return [];
+  return nodes.map((node) => {
+    if (!node || typeof node !== 'object') return node;
+    const rawAttrs =
+      node.attributes && typeof node.attributes === 'object' && !Array.isArray(node.attributes)
+        ? node.attributes
+        : {};
+    const safeAttrs = {};
+    for (const [key, val] of Object.entries(rawAttrs)) {
+      if (key.startsWith('$') || SENSITIVE_NODE_KEYS.has(key)) continue;
+      if (typeof val === 'string') {
+        safeAttrs[key] = sanitizeClientText(val).trim();
+      } else if (typeof val === 'number' && Number.isFinite(val)) {
+        safeAttrs[key] = val;
+      } else if (typeof val === 'boolean') {
+        safeAttrs[key] = val;
+      }
+    }
+
+    return {
+      ...node,
+      content:
+        node.type === BLOCK_TYPES.CODE
+          ? sanitizeClientCodeText(node.content)
+          : sanitizeClientText(node.content),
+      attributes: safeAttrs,
+      children: sanitizeAstNodesClient(node.children || []),
+    };
   });
-  return frag.textContent || '';
 }
 
 function generateBlockId() {

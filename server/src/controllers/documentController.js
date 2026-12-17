@@ -5,9 +5,19 @@ import { countBlocks } from '../utils/astValidator.js';
 import { exportDocumentAst } from '../utils/documentExporter.js';
 import {
   hashAccessKey,
+  redactSensitiveFields,
   sanitizePlainText,
   verifyAccessKey,
 } from '../utils/sanitizer.js';
+
+const MAX_ACCESS_KEY_LENGTH = 256;
+
+export function applyPrivateResponseHeaders(res) {
+  if (typeof res?.setHeader !== 'function') return;
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Vary', 'x-doc-access-key');
+}
 
 function createDefaultBlocks(title) {
   return [
@@ -69,9 +79,9 @@ export async function createDocument(req, res) {
   let keyRecord = { salt: null, hash: null };
   if (docVisibility === 'private') {
     const trimmedKey = typeof accessKey === 'string' ? accessKey.trim() : '';
-    if (trimmedKey.length < 6) {
+    if (trimmedKey.length < 6 || trimmedKey.length > MAX_ACCESS_KEY_LENGTH) {
       return res.status(400).json({
-        error: 'Private documents require an access key of at least 6 characters',
+        error: 'Private documents require an access key between 6 and 256 characters',
       });
     }
     keyRecord = hashAccessKey(trimmedKey);
@@ -87,7 +97,10 @@ export async function createDocument(req, res) {
   });
 
   await document.save();
-  res.status(201).json(document.toJSON());
+  if (docVisibility === 'private') {
+    applyPrivateResponseHeaders(res);
+  }
+  res.status(201).json(redactSensitiveFields(document.toJSON()));
 }
 
 export async function listDocuments(_req, res) {
@@ -119,28 +132,43 @@ export async function getDocumentById(req, res) {
     req.get('x-doc-access-key')
   );
   if (result.errorStatus) {
+    if (result.requiresKey) {
+      applyPrivateResponseHeaders(res);
+    }
     return res.status(result.errorStatus).json({
       error: result.errorMessage,
       ...(result.requiresKey ? { requiresKey: true } : {}),
     });
   }
 
-  res.json(result.document.toJSON());
+  if (result.document.visibility === 'private') {
+    applyPrivateResponseHeaders(res);
+  }
+  res.json(redactSensitiveFields(result.document.toJSON()));
 }
 
 export async function unlockDocument(req, res) {
   const providedKey = typeof req.body?.accessKey === 'string' ? req.body.accessKey : '';
+  if (providedKey.length > MAX_ACCESS_KEY_LENGTH) {
+    applyPrivateResponseHeaders(res);
+    return res.status(400).json({ error: 'Invalid access key length' });
+  }
+
   const result = await authorizeDocumentAccess(req.params.id, providedKey);
   if (result.errorStatus) {
+    if (result.requiresKey) {
+      applyPrivateResponseHeaders(res);
+    }
     return res.status(result.errorStatus).json({
       error: result.errorMessage,
       ...(result.requiresKey ? { requiresKey: true } : {}),
     });
   }
 
+  applyPrivateResponseHeaders(res);
   res.json({
     authorized: true,
-    document: result.document.toJSON(),
+    document: redactSensitiveFields(result.document.toJSON()),
   });
 }
 
@@ -150,6 +178,9 @@ export async function updateDocument(req, res) {
     req.get('x-doc-access-key')
   );
   if (result.errorStatus) {
+    if (result.requiresKey) {
+      applyPrivateResponseHeaders(res);
+    }
     return res.status(result.errorStatus).json({
       error: result.errorMessage,
       ...(result.requiresKey ? { requiresKey: true } : {}),
@@ -177,17 +208,18 @@ export async function updateDocument(req, res) {
 
   if (visibility === 'private') {
     if (typeof accessKey === 'string' && accessKey.trim().length > 0) {
-      if (accessKey.trim().length < 6) {
+      const trimmedKey = accessKey.trim();
+      if (trimmedKey.length < 6 || trimmedKey.length > MAX_ACCESS_KEY_LENGTH) {
         return res.status(400).json({
-          error: 'Private documents require an access key of at least 6 characters',
+          error: 'Private documents require an access key between 6 and 256 characters',
         });
       }
-      const { salt, hash } = hashAccessKey(accessKey.trim());
+      const { salt, hash } = hashAccessKey(trimmedKey);
       document.accessSalt = salt;
       document.accessKeyHash = hash;
     } else if (!document.accessKeyHash) {
       return res.status(400).json({
-        error: 'Private documents require an access key of at least 6 characters',
+        error: 'Private documents require an access key between 6 and 256 characters',
       });
     }
     document.visibility = 'private';
@@ -205,7 +237,10 @@ export async function updateDocument(req, res) {
   document.version = (document.version || 1) + 1;
 
   await document.save();
-  res.json(document.toJSON());
+  if (document.visibility === 'private') {
+    applyPrivateResponseHeaders(res);
+  }
+  res.json(redactSensitiveFields(document.toJSON()));
 }
 
 export async function deleteDocument(req, res) {
@@ -214,6 +249,9 @@ export async function deleteDocument(req, res) {
     req.get('x-doc-access-key')
   );
   if (result.errorStatus) {
+    if (result.requiresKey) {
+      applyPrivateResponseHeaders(res);
+    }
     return res.status(result.errorStatus).json({
       error: result.errorMessage,
       ...(result.requiresKey ? { requiresKey: true } : {}),
@@ -230,6 +268,9 @@ export async function exportDocument(req, res) {
     req.get('x-doc-access-key')
   );
   if (result.errorStatus) {
+    if (result.requiresKey) {
+      applyPrivateResponseHeaders(res);
+    }
     return res.status(result.errorStatus).json({
       error: result.errorMessage,
       ...(result.requiresKey ? { requiresKey: true } : {}),
@@ -237,8 +278,11 @@ export async function exportDocument(req, res) {
   }
 
   const format = typeof req.query?.format === 'string' ? req.query.format : 'html';
-  const exported = exportDocumentAst(result.document.toJSON(), format);
+  const exported = exportDocumentAst(redactSensitiveFields(result.document.toJSON()), format);
 
+  if (result.document.visibility === 'private') {
+    applyPrivateResponseHeaders(res);
+  }
   res.setHeader('Content-Type', exported.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
