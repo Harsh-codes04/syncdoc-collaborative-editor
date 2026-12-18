@@ -64,6 +64,7 @@ function BlockRenderer({
 }) {
   const textareaRef = useRef(null);
   const lastLocalContentRef = useRef(node.content);
+  const copyTimerRef = useRef(null);
   const [copied, setCopied] = useState(false);
 
   const lockInfo = locks[node.blockId] || null;
@@ -119,11 +120,22 @@ function BlockRenderer({
     el.style.height = `${el.scrollHeight}px`;
   }, [node.content, headingLevel]);
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
   async function handleCopyCode() {
     try {
       await navigator.clipboard.writeText(node.content || '');
+      if (copyTimerRef.current) {
+        clearTimeout(copyTimerRef.current);
+      }
       setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
+      copyTimerRef.current = setTimeout(() => setCopied(false), 1800);
     } catch {
       setCopied(false);
     }
@@ -243,6 +255,9 @@ function BlockRenderer({
                 </>
               )}
             </button>
+            <span className="visually-hidden" aria-live="polite">
+              {copied ? 'Code snippet copied to clipboard' : ''}
+            </span>
           </div>
           <textarea
             {...getTextareaProps('Code block')}
@@ -379,6 +394,9 @@ function BlockRenderer({
             >
               <Plus className="w-3 h-3" aria-hidden="true" />
               <span>{opt.label}</span>
+              <span className="visually-hidden">
+                {` inside ${TYPE_LABELS[node.type] || node.type} block ${node.order + 1}`}
+              </span>
             </button>
           ))}
         </div>
@@ -532,6 +550,9 @@ function BlockRenderer({
           >
             <Plus className="w-3 h-3" aria-hidden="true" />
             <span>{opt.label}</span>
+            <span className="visually-hidden">
+              {` after ${TYPE_LABELS[node.type] || node.type} block ${node.order + 1}`}
+            </span>
           </button>
         ))}
       </div>

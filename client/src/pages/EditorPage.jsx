@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
+  ChevronDown,
+  Download,
   Eye,
   EyeOff,
   GitFork,
@@ -18,7 +20,10 @@ import {
 } from 'lucide-react';
 import BlockRenderer from '../components/BlockRenderer.jsx';
 import {
+  EXPORT_FORMAT_META,
+  exportDocumentFile,
   fetchDocumentById,
+  triggerBlobDownload,
   unlockDocument,
   updateDocument,
 } from '../api/documentsApi.js';
@@ -112,11 +117,32 @@ export default function EditorPage() {
   const [statusMessage, setStatusMessage] = useState('');
   const [showOutline, setShowOutline] = useState(false);
   const [activeSelection, setActiveSelection] = useState(null);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [exportingFormat, setExportingFormat] = useState('');
 
+  const exportTriggerId = useId();
+  const exportMenuId = useId();
   const newlyCreatedIdRef = useRef(null);
   const rootBlocksRef = useRef(rootBlocks);
   const blockInputRefs = useRef(new Map());
+  const exportContainerRef = useRef(null);
+  const exportTriggerRef = useRef(null);
+  const exportItemRefs = useRef([]);
+  const exportFocusOnOpenRef = useRef(false);
   rootBlocksRef.current = rootBlocks;
+
+  useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    if (requiresUnlock) {
+      document.title = 'Locked Spec | SyncDoc';
+    } else {
+      const cleanTitle = title.trim() || 'Untitled Technical Spec';
+      document.title = `${cleanTitle} | SyncDoc`;
+    }
+    return () => {
+      document.title = 'SyncDoc — Collaborative AST Document Engine';
+    };
+  }, [title, requiresUnlock]);
 
   useEffect(() => {
     let active = true;
@@ -395,12 +421,110 @@ export default function EditorPage() {
   );
 
   function handleAppendRootBlock(type) {
-    const newBlock = createBlockNode(type, null, rootBlocks.length);
+    const newBlock = createBlockNode(type, null, rootBlocksRef.current.length);
     newlyCreatedIdRef.current = newBlock.blockId;
     syncLocalAppendRoot(newBlock);
-    setRootBlocks((prev) => [...prev, newBlock]);
+    const nextBlocks = [...rootBlocksRef.current, newBlock];
+    rootBlocksRef.current = nextBlocks;
+    setRootBlocks(nextBlocks);
     setIsDirty(true);
     setStatusMessage('');
+  }
+
+  useEffect(() => {
+    if (!exportMenuOpen) return undefined;
+
+    if (exportFocusOnOpenRef.current) {
+      exportFocusOnOpenRef.current = false;
+      requestAnimationFrame(() => {
+        exportItemRefs.current[0]?.focus();
+      });
+    }
+
+    function handlePointerDown(event) {
+      if (!exportContainerRef.current?.contains(event.target)) {
+        setExportMenuOpen(false);
+      }
+    }
+
+    function handleFocusIn(event) {
+      if (!exportContainerRef.current?.contains(event.target)) {
+        setExportMenuOpen(false);
+      }
+    }
+
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('focusin', handleFocusIn);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('focusin', handleFocusIn);
+    };
+  }, [exportMenuOpen]);
+
+  function handleExportTriggerKeyDown(event) {
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      if (!exportMenuOpen) {
+        exportFocusOnOpenRef.current = true;
+        setExportMenuOpen(true);
+      } else {
+        exportItemRefs.current[0]?.focus();
+      }
+    } else if (event.key === 'Escape' && exportMenuOpen) {
+      event.preventDefault();
+      setExportMenuOpen(false);
+    }
+  }
+
+  function handleExportMenuKeyDown(event) {
+    const items = exportItemRefs.current.filter(Boolean);
+    if (items.length === 0) return;
+    const currentIdx = items.indexOf(document.activeElement);
+
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setExportMenuOpen(false);
+      exportTriggerRef.current?.focus();
+      return;
+    }
+
+    if (event.key === 'Tab') {
+      setExportMenuOpen(false);
+      return;
+    }
+
+    if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      items[(currentIdx + 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      items[(currentIdx - 1 + items.length) % items.length]?.focus();
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      items[0]?.focus();
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      items[items.length - 1]?.focus();
+    }
+  }
+
+  async function handleExportFormat(format) {
+    setExportMenuOpen(false);
+    try {
+      setExportingFormat(format);
+      setError('');
+      const result = await exportDocumentFile(id, format);
+      triggerBlobDownload(result.blob, result.filename);
+      setStatusMessage(`Exported ${result.filename}`);
+    } catch (err) {
+      if (err.requiresKey || err.status === 403) {
+        setRequiresUnlock(true);
+      } else {
+        setError(err.message || `Failed to export ${format.toUpperCase()}`);
+      }
+    } finally {
+      setExportingFormat('');
+    }
   }
 
   const totalBlocks = useMemo(() => countAstBlocks(rootBlocks), [rootBlocks]);
@@ -495,6 +619,9 @@ export default function EditorPage() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
+      <a href="#editor-main" className="visually-hidden skip-link">
+        Skip to document editor
+      </a>
       <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-6 py-3">
           <div className="flex items-center gap-3 min-w-0 flex-1">
@@ -625,6 +752,61 @@ export default function EditorPage() {
               <span>AST Tree</span>
             </button>
 
+            <div ref={exportContainerRef} className="relative">
+              <button
+                ref={exportTriggerRef}
+                id={exportTriggerId}
+                type="button"
+                aria-haspopup="menu"
+                aria-expanded={exportMenuOpen}
+                aria-controls={exportMenuId}
+                disabled={loading || Boolean(exportingFormat)}
+                onClick={() => {
+                  exportFocusOnOpenRef.current = false;
+                  setExportMenuOpen((prev) => !prev);
+                }}
+                onKeyDown={handleExportTriggerKeyDown}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${
+                  exportMenuOpen
+                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
+                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                }`}
+              >
+                <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>
+                  {exportingFormat
+                    ? `Exporting ${exportingFormat.toUpperCase()}...`
+                    : 'Export'}
+                </span>
+                <ChevronDown className="h-3 w-3 opacity-75" aria-hidden="true" />
+              </button>
+
+              {exportMenuOpen && (
+                <div
+                  id={exportMenuId}
+                  role="menu"
+                  aria-labelledby={exportTriggerId}
+                  onKeyDown={handleExportMenuKeyDown}
+                  className="absolute right-0 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg z-30"
+                >
+                  {Object.entries(EXPORT_FORMAT_META).map(([format, meta], idx) => (
+                    <button
+                      key={format}
+                      ref={(el) => {
+                        exportItemRefs.current[idx] = el;
+                      }}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => handleExportFormat(format)}
+                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 focus-visible:bg-indigo-50 focus-visible:text-indigo-700 transition-colors"
+                    >
+                      <span>{meta.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={handleSave}
@@ -638,7 +820,7 @@ export default function EditorPage() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-6xl px-6 py-8">
+      <main id="editor-main" tabIndex={-1} className="mx-auto max-w-6xl px-6 py-8">
         <h1 className="visually-hidden">{title || 'Document AST Editor'}</h1>
 
         {lockNotice && (

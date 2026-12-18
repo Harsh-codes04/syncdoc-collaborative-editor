@@ -283,3 +283,33 @@ test('sanitizeRequestInputs rejects malformed access-key headers and applyPrivat
   assert.equal(mockRes.statusCode, 400);
   assert.equal(mockRes.body?.error, 'Invalid access key length');
 });
+
+test('BlockLockManager prevents non-owner release and prunes expired TTL locks', async () => {
+  const manager = new BlockLockManager(25);
+  const docId = 'doc-ttl';
+  const blockId = uuidv4();
+
+  const first = manager.acquireLock(docId, blockId, 'sock-owner', {
+    userId: 'u-owner',
+    name: 'Owner',
+    color: '#4f46e5',
+  });
+  assert.equal(first.ok, true);
+
+  // Another socket cannot release the owner's lock
+  assert.equal(manager.releaseLock(docId, blockId, 'sock-other'), false);
+  assert.equal(manager.getRoomLocks(docId)[blockId]?.userId, 'u-owner');
+
+  // Wait past TTL so the lock expires and becomes acquirable by another socket
+  await new Promise((resolve) => setTimeout(resolve, 40));
+  assert.deepEqual(manager.getRoomLocks(docId), {});
+
+  const second = manager.acquireLock(docId, blockId, 'sock-other', {
+    userId: 'u-other',
+    name: 'Other',
+    color: '#059669',
+  });
+  assert.equal(second.ok, true);
+  assert.equal(manager.releaseLock(docId, blockId, 'sock-other'), true);
+  assert.deepEqual(manager.getRoomLocks(docId), {});
+});

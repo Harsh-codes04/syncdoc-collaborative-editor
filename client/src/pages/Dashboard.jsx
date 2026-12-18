@@ -57,6 +57,14 @@ export default function Dashboard() {
   const unlockDialogRef = useRef(null);
 
   useEffect(() => {
+    if (typeof document === 'undefined') return undefined;
+    document.title = 'Technical Specifications | SyncDoc';
+    return () => {
+      document.title = 'SyncDoc — Collaborative AST Document Engine';
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
 
     async function load() {
@@ -206,6 +214,9 @@ export default function Dashboard() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
+      <a href="#dashboard-main" className="visually-hidden skip-link">
+        Skip to technical specifications
+      </a>
       <header className="border-b border-slate-200 bg-white">
         <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-4">
           <div className="flex items-center gap-3">
@@ -261,7 +272,7 @@ export default function Dashboard() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-6 py-8">
+      <main id="dashboard-main" tabIndex={-1} className="mx-auto max-w-5xl px-6 py-8">
         <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
           <div>
             <h1 className="text-2xl font-bold tracking-tight text-slate-900">
@@ -300,6 +311,13 @@ export default function Dashboard() {
           </div>
         )}
 
+        {!loading && searchQuery.trim() !== '' && (
+          <p aria-live="polite" className="mb-3 text-xs font-medium text-slate-500">
+            Showing {filteredDocuments.length} of {documents.length}{' '}
+            {documents.length === 1 ? 'spec' : 'specs'}
+          </p>
+        )}
+
         {loading ? (
           <div className="space-y-3" aria-busy="true" aria-label="Loading documents">
             {[1, 2, 3].map((item) => (
@@ -325,7 +343,7 @@ export default function Dashboard() {
                 ? 'Create a shared workspace spec or an encrypted-access private spec.'
                 : 'Try adjusting your search query.'}
             </p>
-            {documents.length === 0 && (
+            {documents.length === 0 ? (
               <button
                 type="button"
                 onClick={handleCreateSpec}
@@ -334,6 +352,14 @@ export default function Dashboard() {
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>New Technical Spec</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setSearchQuery('')}
+                className="mt-5 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              >
+                <span>Clear filter</span>
               </button>
             )}
           </div>

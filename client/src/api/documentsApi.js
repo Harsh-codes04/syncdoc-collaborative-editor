@@ -1,5 +1,11 @@
-const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const API_BASE = (import.meta.env?.VITE_API_URL || '').replace(/\/$/, '');
 const ACCESS_KEYS_STORAGE_KEY = 'syncdoc_private_keys';
+
+export const EXPORT_FORMAT_META = {
+  html: { label: 'HTML Document (.html)', extension: 'html' },
+  pdf: { label: 'PDF Document (.pdf)', extension: 'pdf' },
+  markdown: { label: 'Markdown (.md)', extension: 'md' },
+};
 
 function readKeyStore() {
   if (typeof sessionStorage === 'undefined') return {};
@@ -103,4 +109,92 @@ export function deleteDocument(id) {
     method: 'DELETE',
     headers: key ? { 'x-doc-access-key': key } : {},
   });
+}
+
+/**
+ * Extracts a safe single-segment filename from a Content-Disposition header.
+ */
+export function parseDownloadFilename(contentDisposition, fallbackFilename = 'syncdoc-export.html') {
+  if (typeof contentDisposition !== 'string' || !contentDisposition.trim()) {
+    return fallbackFilename;
+  }
+
+  const utf8Match = /filename\*=UTF-8''([^;\n]+)/i.exec(contentDisposition);
+  const quotedMatch = /filename="([^"\n]+)"/i.exec(contentDisposition);
+  const bareMatch = /filename=([^;\n]+)/i.exec(contentDisposition);
+
+  let rawName = utf8Match?.[1] || quotedMatch?.[1] || bareMatch?.[1] || '';
+  if (utf8Match?.[1]) {
+    try {
+      rawName = decodeURIComponent(rawName);
+    } catch {
+      rawName = '';
+    }
+  }
+
+  const sanitized = rawName
+    .trim()
+    .split(/[\\/]/)
+    .pop()
+    ?.replace(/[\u0000-\u001f\u007f"<>|:*?]/g, '')
+    .trim();
+
+  return sanitized || fallbackFilename;
+}
+
+export async function exportDocumentFile(id, format = 'html') {
+  const normalizedFormat = String(format || 'html').trim().toLowerCase();
+  const meta = EXPORT_FORMAT_META[normalizedFormat];
+  if (!meta) {
+    throw new Error(`Unsupported export format: ${format}`);
+  }
+
+  const key = getStoredAccessKey(id);
+  const response = await fetch(
+    `${API_BASE}/api/documents/${encodeURIComponent(id)}/export?format=${encodeURIComponent(normalizedFormat)}`,
+    {
+      method: 'GET',
+      headers: key ? { 'x-doc-access-key': key } : {},
+    }
+  );
+
+  if (!response.ok) {
+    const data = await response.json().catch(() => ({}));
+    if (id && (response.status === 403 || data.requiresKey)) {
+      clearStoredAccessKey(id);
+    }
+    const error = new Error(data.error || `Export failed with status ${response.status}`);
+    error.status = response.status;
+    error.requiresKey = Boolean(data.requiresKey);
+    throw error;
+  }
+
+  const blob = await response.blob();
+  const contentType = response.headers?.get?.('content-type') || '';
+  const contentDisposition = response.headers?.get?.('content-disposition') || '';
+  const filename = parseDownloadFilename(
+    contentDisposition,
+    `syncdoc-export.${meta.extension}`
+  );
+
+  return {
+    blob,
+    filename,
+    contentType,
+    format: normalizedFormat,
+  };
+}
+
+export function triggerBlobDownload(blob, filename) {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return false;
+  const objectUrl = URL.createObjectURL(blob);
+  const anchor = document.createElement('a');
+  anchor.href = objectUrl;
+  anchor.download = filename || 'syncdoc-export';
+  anchor.rel = 'noopener';
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
+  setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+  return true;
 }

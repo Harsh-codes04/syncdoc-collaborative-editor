@@ -1,0 +1,106 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  exportDocumentFile,
+  getStoredAccessKey,
+  parseDownloadFilename,
+  storeAccessKey,
+} from '../src/api/documentsApi.js';
+
+function createMemorySessionStorage() {
+  const map = new Map();
+  return {
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+    clear: () => map.clear(),
+  };
+}
+
+test('parseDownloadFilename extracts safe single-segment filenames and falls back cleanly', () => {
+  assert.equal(
+    parseDownloadFilename('attachment; filename="syncdoc-architecture.pdf"', 'fallback.pdf'),
+    'syncdoc-architecture.pdf'
+  );
+  assert.equal(
+    parseDownloadFilename("attachment; filename*=UTF-8''API%20Spec%20v2.md", 'fallback.md'),
+    'API Spec v2.md'
+  );
+  assert.equal(
+    parseDownloadFilename('attachment; filename="../../secret/spec.html"', 'fallback.html'),
+    'spec.html'
+  );
+  assert.equal(parseDownloadFilename('', 'fallback.html'), 'fallback.html');
+  assert.equal(parseDownloadFilename(null, 'fallback.md'), 'fallback.md');
+});
+
+test('exportDocumentFile sends access key header, parses response metadata, and clears key on 403', async () => {
+  const originalSessionStorage = globalThis.sessionStorage;
+  const originalFetch = globalThis.fetch;
+
+  globalThis.sessionStorage = createMemorySessionStorage();
+
+  try {
+    storeAccessKey('doc-123', 'top-secret-key');
+    assert.equal(getStoredAccessKey('doc-123'), 'top-secret-key');
+
+    let capturedUrl = '';
+    let capturedHeaders = null;
+    globalThis.fetch = async (url, init) => {
+      capturedUrl = url;
+      capturedHeaders = init.headers;
+      const pdfBytes = new Uint8Array([37, 80, 68, 70]);
+      return {
+        ok: true,
+        status: 200,
+        headers: {
+          get(name) {
+            const lower = name.toLowerCase();
+            if (lower === 'content-type') return 'application/pdf';
+            if (lower === 'content-disposition') {
+              return 'attachment; filename="private-spec.pdf"';
+            }
+            return null;
+          },
+        },
+        blob: async () => new Blob([pdfBytes], { type: 'application/pdf' }),
+      };
+    };
+
+    const result = await exportDocumentFile('doc-123', 'PDF');
+    assert.equal(capturedUrl, '/api/documents/doc-123/export?format=pdf');
+    assert.equal(capturedHeaders['x-doc-access-key'], 'top-secret-key');
+    assert.equal(result.format, 'pdf');
+    assert.equal(result.filename, 'private-spec.pdf');
+    assert.equal(result.contentType, 'application/pdf');
+    assert.equal(result.blob.size, 4);
+
+    // Verify 403 clears the stored access key and surfaces requiresKey
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 403,
+      json: async () => ({ error: 'Access denied', requiresKey: true }),
+    });
+
+    await assert.rejects(
+      () => exportDocumentFile('doc-123', 'html'),
+      (err) => err.status === 403 && err.requiresKey === true
+    );
+    assert.equal(getStoredAccessKey('doc-123'), '');
+
+    // Verify unsupported formats fail before issuing a network call
+    let fetchCalled = false;
+    globalThis.fetch = async () => {
+      fetchCalled = true;
+      return { ok: true };
+    };
+    await assert.rejects(
+      () => exportDocumentFile('doc-123', 'docx'),
+      /Unsupported export format/
+    );
+    assert.equal(fetchCalled, false);
+  } finally {
+    globalThis.sessionStorage = originalSessionStorage;
+    globalThis.fetch = originalFetch;
+  }
+});
