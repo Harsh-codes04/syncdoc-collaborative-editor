@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 import { BLOCK_TYPES, createBlockNode } from '../src/types/ast.js';
 import {
   clampSelectionBounds,
+  computeGlobalSelectionBounds,
   computeLineAndColumn,
   createNodeSelectionState,
   findAstNodeLocation,
   flattenAstNodes,
   formatAstPathLabel,
   getAdjacentAstNodeTarget,
+  getAstBoundaryNodeTarget,
+  getPostDeleteFocusTarget,
   reconcileSelectionAfterAstChange,
   remapOffsetForTextDiff,
+  resolveEditableNodeTarget,
   shouldMoveAcrossAstNode,
 } from '../src/types/cursorBounds.js';
 
@@ -140,4 +144,110 @@ test('shouldMoveAcrossAstNode and getAdjacentAstNodeTarget navigate across edita
   assert.equal(getAdjacentAstNodeTarget(tree, h1.blockId, 'prev'), null);
   assert.equal(getAdjacentAstNodeTarget(tree, item2.blockId, 'next'), null);
   assert.equal(getAdjacentAstNodeTarget(tree, callout.blockId, 'next').blockId, nestedPara.blockId);
+});
+
+test('shouldMoveAcrossAstNode supports Ctrl/Cmd+Home/End boundary shortcuts without hijacking Shift/Ctrl arrows', () => {
+  assert.equal(shouldMoveAcrossAstNode('Hello', 2, 4, 'Home', { ctrlKey: true }), 'first');
+  assert.equal(shouldMoveAcrossAstNode('Hello', 0, 0, 'End', { metaKey: true }), 'last');
+  assert.equal(shouldMoveAcrossAstNode('Hello', 0, 0, 'ArrowLeft', { shiftKey: true }), null);
+  assert.equal(shouldMoveAcrossAstNode('Hello', 5, 5, 'ArrowRight', { ctrlKey: true }), null);
+
+  const { tree, h1, item2 } = buildSampleTree();
+  assert.deepEqual(getAstBoundaryNodeTarget(tree, 'first'), {
+    blockId: h1.blockId,
+    offset: 0,
+    pathIndices: [0],
+    depth: 0,
+  });
+  assert.deepEqual(getAstBoundaryNodeTarget(tree, 'last'), {
+    blockId: item2.blockId,
+    offset: item2.content.length,
+    pathIndices: [2, 1],
+    depth: 1,
+  });
+  assert.equal(getAstBoundaryNodeTarget([], 'first'), null);
+  assert.equal(getAstBoundaryNodeTarget(tree, 'middle'), null);
+});
+
+test('computeGlobalSelectionBounds tracks document-wide offsets and ancestor types across nested AST nodes', () => {
+  const { tree, h1, callout, nestedPara, list, item2 } = buildSampleTree();
+
+  const totalExpected =
+    h1.content.length +
+    callout.content.length +
+    nestedPara.content.length +
+    'First item'.length +
+    item2.content.length;
+
+  const nestedSel = createNodeSelectionState(tree, nestedPara.blockId, 5, 8, 'forward');
+  const nestedGlobal = computeGlobalSelectionBounds(tree, nestedSel);
+  const expectedOffsetBefore = h1.content.length + callout.content.length;
+
+  assert.deepEqual(nestedGlobal, {
+    globalStart: expectedOffsetBefore + 5,
+    globalEnd: expectedOffsetBefore + 8,
+    totalCharacters: totalExpected,
+    ancestorTypes: [BLOCK_TYPES.CALLOUT, BLOCK_TYPES.PARAGRAPH],
+  });
+
+  const lastSel = createNodeSelectionState(tree, item2.blockId, item2.content.length);
+  const lastGlobal = computeGlobalSelectionBounds(tree, lastSel);
+  assert.equal(lastGlobal.globalStart, totalExpected);
+  assert.equal(lastGlobal.globalEnd, totalExpected);
+  assert.deepEqual(lastGlobal.ancestorTypes, [BLOCK_TYPES.LIST, BLOCK_TYPES.LIST_ITEM]);
+
+  // Non-editable list container computes offset cleanly without counting container text.
+  const listGlobal = computeGlobalSelectionBounds(tree, { blockId: list.blockId, start: 0, end: 0 });
+  assert.equal(
+    listGlobal.globalStart,
+    h1.content.length + callout.content.length + nestedPara.content.length
+  );
+  assert.equal(computeGlobalSelectionBounds(tree, null), null);
+});
+
+test('resolveEditableNodeTarget and getPostDeleteFocusTarget preserve keyboard focus across AST containers and deletions', () => {
+  const { tree, h1, callout, nestedPara, list, item1, item2 } = buildSampleTree();
+
+  // Clicking a list container in the outline resolves to its first editable list-item.
+  assert.deepEqual(resolveEditableNodeTarget(tree, list.blockId), {
+    blockId: item1.blockId,
+    offset: 0,
+    pathIndices: [2, 0],
+    depth: 1,
+  });
+  assert.deepEqual(resolveEditableNodeTarget(tree, callout.blockId), {
+    blockId: callout.blockId,
+    offset: 0,
+    pathIndices: [1],
+    depth: 0,
+  });
+  const emptyList = createBlockNode(BLOCK_TYPES.LIST, null, 0);
+  assert.equal(resolveEditableNodeTarget([emptyList], emptyList.blockId), null);
+
+  // Deleting a container skips its entire deleted subtree and focuses the preceding editable node.
+  const afterDeleteCallout = getPostDeleteFocusTarget(tree, callout.blockId);
+  assert.deepEqual(afterDeleteCallout, {
+    blockId: h1.blockId,
+    offset: h1.content.length,
+    pathIndices: [0],
+    depth: 0,
+  });
+
+  // Deleting the first node transfers focus to the next surviving editable node at offset 0.
+  const afterDeleteFirst = getPostDeleteFocusTarget(tree, h1.blockId);
+  assert.deepEqual(afterDeleteFirst, {
+    blockId: callout.blockId,
+    offset: 0,
+    pathIndices: [1],
+    depth: 0,
+  });
+
+  // Deleting nestedPara moves focus back to its parent callout.
+  const afterDeleteNested = getPostDeleteFocusTarget(tree, nestedPara.blockId);
+  assert.equal(afterDeleteNested.blockId, callout.blockId);
+  assert.equal(afterDeleteNested.offset, callout.content.length);
+
+  // Deleting item2 moves focus to item1 end; deleting the sole remaining node returns null.
+  assert.equal(getPostDeleteFocusTarget(tree, item2.blockId).blockId, item1.blockId);
+  assert.equal(getPostDeleteFocusTarget([h1], h1.blockId), null);
 });

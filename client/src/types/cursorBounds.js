@@ -2,6 +2,19 @@ import { BLOCK_TYPES } from './ast.js';
 
 export const VALID_SELECTION_DIRECTIONS = new Set(['forward', 'backward', 'none']);
 
+function defaultIsEditableNode(node) {
+  return Boolean(node && node.type !== BLOCK_TYPES.LIST);
+}
+
+function toNodeTarget(entry, offset = 0) {
+  return {
+    blockId: entry.node.blockId,
+    offset,
+    pathIndices: entry.pathIndices,
+    depth: entry.depth,
+  };
+}
+
 /**
  * Flattens an AST tree into pre-order document sequence with structural paths.
  */
@@ -208,7 +221,21 @@ export function reconcileSelectionAfterAstChange(
   );
 }
 
-export function shouldMoveAcrossAstNode(content = '', start = 0, end = 0, key = '') {
+export function shouldMoveAcrossAstNode(
+  content = '',
+  start = 0,
+  end = 0,
+  key = '',
+  modifiers = {}
+) {
+  const { ctrlKey = false, metaKey = false, altKey = false, shiftKey = false } = modifiers || {};
+  if ((ctrlKey || metaKey) && !altKey && !shiftKey) {
+    if (key === 'Home') return 'first';
+    if (key === 'End') return 'last';
+    return null;
+  }
+
+  if (shiftKey || altKey || ctrlKey || metaKey) return null;
   if (start !== end) return null;
   const text = String(content ?? '');
   const offset = normalizeOffset(start, text.length);
@@ -232,7 +259,7 @@ export function getAdjacentAstNodeTarget(
   rootBlocks = [],
   currentBlockId,
   direction,
-  isEditable = (node) => node.type !== BLOCK_TYPES.LIST
+  isEditable = defaultIsEditableNode
 ) {
   if (!currentBlockId || (direction !== 'prev' && direction !== 'next')) {
     return null;
@@ -253,10 +280,139 @@ export function getAdjacentAstNodeTarget(
 
   const targetEntry = editableNodes[targetIndex];
   const targetContent = String(targetEntry.node.content ?? '');
+  return toNodeTarget(targetEntry, direction === 'prev' ? targetContent.length : 0);
+}
+
+/**
+ * Returns the first or last editable AST node target for document-boundary shortcuts.
+ */
+export function getAstBoundaryNodeTarget(
+  rootBlocks = [],
+  edge = 'first',
+  isEditable = defaultIsEditableNode
+) {
+  if (edge !== 'first' && edge !== 'last') {
+    return null;
+  }
+
+  const editableNodes = flattenAstNodes(rootBlocks).filter((entry) =>
+    isEditable(entry.node)
+  );
+  if (editableNodes.length === 0) return null;
+
+  const targetEntry =
+    edge === 'first' ? editableNodes[0] : editableNodes[editableNodes.length - 1];
+  const targetContent = String(targetEntry.node.content ?? '');
+  return toNodeTarget(targetEntry, edge === 'first' ? 0 : targetContent.length);
+}
+
+/**
+ * Resolves a block ID (such as a non-editable list container in the AST outline)
+ * to itself if editable, or its first editable descendant.
+ */
+export function resolveEditableNodeTarget(
+  rootBlocks = [],
+  targetBlockId,
+  isEditable = defaultIsEditableNode
+) {
+  if (!targetBlockId) return null;
+  const flattened = flattenAstNodes(rootBlocks);
+  const targetEntry = flattened.find((entry) => entry.node.blockId === targetBlockId);
+  if (!targetEntry) return null;
+
+  if (isEditable(targetEntry.node)) {
+    return toNodeTarget(targetEntry, 0);
+  }
+
+  const descendant = flattened.find(
+    (entry) =>
+      entry.flatIndex > targetEntry.flatIndex &&
+      entry.pathBlockIds.includes(targetBlockId) &&
+      isEditable(entry.node)
+  );
+  return descendant ? toNodeTarget(descendant, 0) : null;
+}
+
+/**
+ * Picks the nearest surviving editable AST node after deleting `deletedBlockId`
+ * (including when deleting a container node that holds the active child).
+ */
+export function getPostDeleteFocusTarget(
+  rootBlocks = [],
+  deletedBlockId,
+  isEditable = defaultIsEditableNode
+) {
+  if (!deletedBlockId) return null;
+  const flattened = flattenAstNodes(rootBlocks);
+  const deletedEntry = flattened.find((entry) => entry.node.blockId === deletedBlockId);
+  if (!deletedEntry) return null;
+
+  const remainingEditable = flattened.filter(
+    (entry) => !entry.pathBlockIds.includes(deletedBlockId) && isEditable(entry.node)
+  );
+  if (remainingEditable.length === 0) return null;
+
+  let prevEntry = null;
+  for (const entry of remainingEditable) {
+    if (entry.flatIndex < deletedEntry.flatIndex) {
+      prevEntry = entry;
+    } else {
+      break;
+    }
+  }
+
+  if (prevEntry) {
+    const prevContent = String(prevEntry.node.content ?? '');
+    return toNodeTarget(prevEntry, prevContent.length);
+  }
+
+  return toNodeTarget(remainingEditable[0], 0);
+}
+
+/**
+ * Computes document-wide cursor/selection offsets and ancestor node types
+ * across all editable AST nodes in pre-order sequence.
+ */
+export function computeGlobalSelectionBounds(
+  rootBlocks = [],
+  selectionState = null,
+  isEditable = defaultIsEditableNode
+) {
+  if (!selectionState?.blockId) return null;
+
+  const flattened = flattenAstNodes(rootBlocks);
+  const typeById = new Map(flattened.map((entry) => [entry.node.blockId, entry.node.type]));
+
+  let targetEntry = null;
+  let offsetBeforeTarget = 0;
+  let totalCharacters = 0;
+
+  for (const entry of flattened) {
+    if (entry.node.blockId === selectionState.blockId) {
+      targetEntry = entry;
+      offsetBeforeTarget = totalCharacters;
+    }
+    if (isEditable(entry.node)) {
+      totalCharacters += String(entry.node.content ?? '').length;
+    }
+  }
+
+  if (!targetEntry) return null;
+
+  const localLength = isEditable(targetEntry.node)
+    ? String(targetEntry.node.content ?? '').length
+    : 0;
+  const localStart = normalizeOffset(selectionState.start ?? 0, localLength);
+  const localEnd = normalizeOffset(selectionState.end ?? localStart, localLength);
+  const orderedStart = Math.min(localStart, localEnd);
+  const orderedEnd = Math.max(localStart, localEnd);
+
   return {
-    blockId: targetEntry.node.blockId,
-    offset: direction === 'prev' ? targetContent.length : 0,
-    pathIndices: targetEntry.pathIndices,
-    depth: targetEntry.depth,
+    globalStart: offsetBeforeTarget + orderedStart,
+    globalEnd: offsetBeforeTarget + orderedEnd,
+    totalCharacters,
+    ancestorTypes: targetEntry.pathBlockIds
+      .map((id) => typeById.get(id))
+      .filter(Boolean),
   };
 }

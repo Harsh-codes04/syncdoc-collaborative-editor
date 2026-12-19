@@ -165,7 +165,13 @@ function BlockRenderer({
       e.currentTarget.value,
       e.currentTarget.selectionStart ?? 0,
       e.currentTarget.selectionEnd ?? 0,
-      e.key
+      e.key,
+      {
+        ctrlKey: e.ctrlKey,
+        metaKey: e.metaKey,
+        altKey: e.altKey,
+        shiftKey: e.shiftKey,
+      }
     );
     if (direction) {
       onNavigateAcrossBlocks?.(node.blockId, direction, e);

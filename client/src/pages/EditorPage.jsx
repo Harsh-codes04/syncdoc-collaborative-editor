@@ -39,10 +39,14 @@ import {
   updateBlockInTree,
 } from '../types/ast.js';
 import {
+  computeGlobalSelectionBounds,
   createNodeSelectionState,
   formatAstPathLabel,
   getAdjacentAstNodeTarget,
+  getAstBoundaryNodeTarget,
+  getPostDeleteFocusTarget,
   reconcileSelectionAfterAstChange,
+  resolveEditableNodeTarget,
 } from '../types/cursorBounds.js';
 
 function AstOutlineNode({
@@ -124,12 +128,14 @@ export default function EditorPage() {
   const exportMenuId = useId();
   const newlyCreatedIdRef = useRef(null);
   const rootBlocksRef = useRef(rootBlocks);
+  const activeSelectionRef = useRef(activeSelection);
   const blockInputRefs = useRef(new Map());
   const exportContainerRef = useRef(null);
   const exportTriggerRef = useRef(null);
   const exportItemRefs = useRef([]);
   const exportFocusOnOpenRef = useRef(false);
   rootBlocksRef.current = rootBlocks;
+  activeSelectionRef.current = activeSelection;
 
   useEffect(() => {
     if (typeof document === 'undefined') return undefined;
@@ -340,7 +346,10 @@ export default function EditorPage() {
 
   const handleNavigateAcrossBlocks = useCallback(
     (blockId, direction, event) => {
-      const target = getAdjacentAstNodeTarget(rootBlocksRef.current, blockId, direction);
+      const target =
+        direction === 'first' || direction === 'last'
+          ? getAstBoundaryNodeTarget(rootBlocksRef.current, direction)
+          : getAdjacentAstNodeTarget(rootBlocksRef.current, blockId, direction);
       if (!target) return;
       if (focusBlockAtOffset(target.blockId, target.offset, target.offset)) {
         event?.preventDefault();
@@ -402,22 +411,42 @@ export default function EditorPage() {
 
   const handleDeleteBlock = useCallback(
     (blockId) => {
-      syncLocalDelete(blockId);
       const prevBlocks = rootBlocksRef.current;
+      const activeBlockEl =
+        typeof document !== 'undefined'
+          ? document.activeElement?.closest?.('[data-block-id]')
+          : null;
+      const shouldRestoreFocus =
+        Boolean(activeSelectionRef.current?.pathBlockIds?.includes(blockId)) ||
+        activeBlockEl?.getAttribute('data-block-id') === blockId;
+      const fallbackTarget = shouldRestoreFocus
+        ? getPostDeleteFocusTarget(prevBlocks, blockId)
+        : null;
+
+      syncLocalDelete(blockId);
       const nextBlocks = deleteBlockFromTree(prevBlocks, blockId);
       rootBlocksRef.current = nextBlocks;
       setRootBlocks(nextBlocks);
       setActiveSelection((prevSel) => {
         const nextSel = reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks);
-        if (prevSel?.blockId === blockId) {
+        if (prevSel?.pathBlockIds?.includes(blockId) && !fallbackTarget) {
           syncPresenceSelection(null);
         }
         return nextSel;
       });
+      if (fallbackTarget) {
+        requestAnimationFrame(() => {
+          focusBlockAtOffset(
+            fallbackTarget.blockId,
+            fallbackTarget.offset,
+            fallbackTarget.offset
+          );
+        });
+      }
       setIsDirty(true);
       setStatusMessage('');
     },
-    [syncLocalDelete, syncPresenceSelection]
+    [focusBlockAtOffset, syncLocalDelete, syncPresenceSelection]
   );
 
   function handleAppendRootBlock(type) {
@@ -528,6 +557,10 @@ export default function EditorPage() {
   }
 
   const totalBlocks = useMemo(() => countAstBlocks(rootBlocks), [rootBlocks]);
+  const globalBounds = useMemo(
+    () => computeGlobalSelectionBounds(rootBlocks, activeSelection),
+    [rootBlocks, activeSelection]
+  );
 
   if (requiresUnlock) {
     return (
@@ -896,7 +929,9 @@ export default function EditorPage() {
                             </span>
                           </span>
                           <span className="font-medium text-slate-800 capitalize">
-                            {activeSelection.nodeType}
+                            {globalBounds?.ancestorTypes?.length > 1
+                              ? globalBounds.ancestorTypes.join(' › ')
+                              : activeSelection.nodeType}
                           </span>
                           <span className="text-slate-400">·</span>
                           <span className="font-mono text-[11px] text-slate-500">
@@ -913,11 +948,18 @@ export default function EditorPage() {
                               ? `Caret ${activeSelection.start}/${activeSelection.contentLength}`
                               : `Bounds [${activeSelection.start}..${activeSelection.end}] (${activeSelection.selectionLength} chars)`}
                           </span>
+                          {globalBounds && (
+                            <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-600">
+                              {activeSelection.isCollapsed
+                                ? `Doc ${globalBounds.globalStart}/${globalBounds.totalCharacters}`
+                                : `Doc [${globalBounds.globalStart}..${globalBounds.globalEnd}]/${globalBounds.totalCharacters}`}
+                            </span>
+                          )}
                         </div>
                       </>
                     ) : (
                       <span className="text-slate-500">
-                        Focus any AST block to track active cursor &amp; selection bounds (Arrow keys navigate across nodes).
+                        Focus any AST block to track active cursor &amp; selection bounds (Arrow keys or Ctrl/Cmd+Home/End navigate across nodes).
                       </span>
                     )}
                   </div>
@@ -973,7 +1015,19 @@ export default function EditorPage() {
                         node={node}
                         activeBlockId={activeSelection?.blockId || null}
                         activeSelection={activeSelection}
-                        onSelectNode={(targetId) => focusBlockAtOffset(targetId, 0, 0)}
+                        onSelectNode={(targetId) => {
+                          const resolved = resolveEditableNodeTarget(
+                            rootBlocksRef.current,
+                            targetId
+                          );
+                          if (resolved) {
+                            focusBlockAtOffset(
+                              resolved.blockId,
+                              resolved.offset,
+                              resolved.offset
+                            );
+                          }
+                        }}
                       />
                     ))}
                   </ul>
