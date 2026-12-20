@@ -17,6 +17,8 @@ export function applyPrivateResponseHeaders(res) {
   res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('Vary', 'x-doc-access-key');
+  res.setHeader('Referrer-Policy', 'no-referrer');
+  res.setHeader('X-Robots-Tag', 'noindex, nofollow');
 }
 
 function createDefaultBlocks(title) {
@@ -286,6 +288,13 @@ export async function exportDocument(req, res) {
   res.setHeader('Content-Type', exported.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
+  if (exported.format === 'html') {
+    res.setHeader(
+      'Content-Security-Policy',
+      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    );
+  }
   res.send(exported.buffer);
 }

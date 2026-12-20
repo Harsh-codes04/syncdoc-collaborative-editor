@@ -37,19 +37,21 @@ export const CODE_LANGUAGES = [
   'markdown',
 ];
 
-const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const CONTROL_CHAR_PATTERN =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
-  /\b(?:javascript|vbscript):|\bdata\s*:\s*(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
+  /\b(?:javascript|vbscript)\s*:|\bdata\s*:\s*(?:text\/html|text\/javascript|application\/(?:x-)?javascript|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
+const ENCODED_OR_TAG_OPEN_PATTERN = /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|#0*60|#x0*3c);/i;
 const FALLBACK_DANGEROUS_HTML_PATTERN =
-  /<\s*(?:script|style)\b[^>]*>[\s\S]*?<\s*\/\s*(?:script|style)\s*>|<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base|svg|img|style|form)\b[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+  /<\s*(?:script|style)\b[^>]*>[\s\S]*?<\s*\/\s*(?:script|style)\s*>|<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base|svg|img|style|form)\b[^>]*>?|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const FALLBACK_CODE_XSS_PATTERN =
   /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SENSITIVE_NODE_KEYS = new Set(['accessKey', 'accessKeyHash', 'accessSalt', '__v']);
 
 function decodeCommonEntities(text) {
   return text
-    .replace(/&lt;/gi, '<')
-    .replace(/&gt;/gi, '>')
+    .replace(/&lt;|&#0*60;|&#x0*3c;/gi, '<')
+    .replace(/&gt;|&#0*62;|&#x0*3e;/gi, '>')
     .replace(/&quot;/gi, '"')
     .replace(/&#39;/g, "'")
     .replace(/&amp;/gi, '&');
@@ -60,14 +62,14 @@ export function sanitizeClientText(value) {
   let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
 
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
-    for (let pass = 0; pass < 3; pass += 1) {
+    for (let pass = 0; pass < 4; pass += 1) {
       const frag = DOMPurify.sanitize(current, {
         ALLOWED_TAGS: [],
         ALLOWED_ATTR: [],
         RETURN_DOM_FRAGMENT: true,
       });
-      const next = frag.textContent || '';
-      if (next === current || !/<[^>]*>/.test(next)) {
+      const next = (frag.textContent || '').replace(CONTROL_CHAR_PATTERN, '');
+      if (next === current || !ENCODED_OR_TAG_OPEN_PATTERN.test(next)) {
         current = next;
         break;
       }
@@ -76,10 +78,10 @@ export function sanitizeClientText(value) {
     return current.replace(UNSAFE_URI_PATTERN, '').replace(CONTROL_CHAR_PATTERN, '');
   }
 
-  for (let pass = 0; pass < 3; pass += 1) {
+  for (let pass = 0; pass < 4; pass += 1) {
     const stripped = current.replace(FALLBACK_DANGEROUS_HTML_PATTERN, '');
-    const decoded = decodeCommonEntities(stripped);
-    if (decoded === current || !/<[^>]*>/.test(decoded)) {
+    const decoded = decodeCommonEntities(stripped).replace(CONTROL_CHAR_PATTERN, '');
+    if (decoded === current || !ENCODED_OR_TAG_OPEN_PATTERN.test(decoded)) {
       current = stripped;
       break;
     }

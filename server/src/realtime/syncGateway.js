@@ -28,6 +28,7 @@ function pickColor(seed) {
 
 export function attachSyncGateway(httpServer, options = {}) {
   const persistDebounceMs = options.persistDebounceMs ?? 600;
+  const DocumentModel = options.DocumentModel || Document;
   const lockManager = new BlockLockManager(options.lockTtlMs ?? 30_000);
   const rooms = new Map();
 
@@ -63,7 +64,9 @@ export function attachSyncGateway(httpServer, options = {}) {
     rooms.set(docId, room);
 
     try {
-      const sourceDoc = initialDocument || (await Document.findById(docId));
+      const sourceDoc =
+        initialDocument ||
+        (await DocumentModel.findById(docId).select('+accessKeyHash +accessSalt'));
       if (sourceDoc) {
         populateYDocFromAst(ydoc, sourceDoc.title, sourceDoc.rootBlocks, 'mongo-load');
       }
@@ -85,7 +88,7 @@ export function attachSyncGateway(httpServer, options = {}) {
 
     room.dirty = false;
     try {
-      const doc = await Document.findById(docId);
+      const doc = await DocumentModel.findById(docId).select('+accessKeyHash +accessSalt');
       if (!doc) return null;
 
       const { title, rootBlocks } = extractAstFromYDoc(room.ydoc);
@@ -136,6 +139,33 @@ export function attachSyncGateway(httpServer, options = {}) {
     });
   }
 
+  async function leaveCurrentRoom(socket) {
+    const released = lockManager.releaseAllForSocket(socket.id);
+    for (const { docId: releasedDocId } of released) {
+      emitLocks(releasedDocId);
+    }
+
+    const prevDocId = socket.data.docId;
+    if (!prevDocId) return;
+
+    socket.data.docId = null;
+    const prevRoom = rooms.get(prevDocId);
+    if (!prevRoom) return;
+
+    prevRoom.sockets.delete(socket.id);
+    prevRoom.presence.delete(socket.id);
+    socket.leave(`doc:${prevDocId}`);
+    emitPresence(prevDocId);
+
+    if (prevRoom.sockets.size === 0) {
+      await persistRoom(prevDocId);
+      if (prevRoom.sockets.size === 0) {
+        prevRoom.ydoc.destroy();
+        rooms.delete(prevDocId);
+      }
+    }
+  }
+
   io.on('connection', (socket) => {
     socket.on('join-document', async (payload = {}) => {
       const { docId, accessKey, user } = payload;
@@ -155,13 +185,7 @@ export function attachSyncGateway(httpServer, options = {}) {
       }
 
       if (socket.data.docId && socket.data.docId !== docId) {
-        const prevRoom = rooms.get(socket.data.docId);
-        if (prevRoom) {
-          prevRoom.sockets.delete(socket.id);
-          prevRoom.presence.delete(socket.id);
-          socket.leave(`doc:${socket.data.docId}`);
-          emitPresence(socket.data.docId);
-        }
+        await leaveCurrentRoom(socket);
       }
 
       const room = await getOrCreateRoom(docId, auth.document);
@@ -324,28 +348,7 @@ export function attachSyncGateway(httpServer, options = {}) {
     });
 
     socket.on('disconnect', async () => {
-      const released = lockManager.releaseAllForSocket(socket.id);
-      for (const { docId } of released) {
-        emitLocks(docId);
-      }
-
-      const docId = socket.data.docId;
-      if (!docId) return;
-
-      const room = rooms.get(docId);
-      if (!room) return;
-
-      room.sockets.delete(socket.id);
-      room.presence.delete(socket.id);
-      emitPresence(docId);
-
-      if (room.sockets.size === 0) {
-        await persistRoom(docId);
-        if (room.sockets.size === 0) {
-          room.ydoc.destroy();
-          rooms.delete(docId);
-        }
-      }
+      await leaveCurrentRoom(socket);
     });
   });
 

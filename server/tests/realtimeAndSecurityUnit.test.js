@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import * as Y from 'yjs';
 import { v4 as uuidv4 } from 'uuid';
 import { BlockLockManager } from '../src/realtime/blockLockManager.js';
+import { attachSyncGateway } from '../src/realtime/syncGateway.js';
 import { extractAstFromYDoc, populateYDocFromAst } from '../src/realtime/yjsAstBridge.js';
 import { hasDangerousKey, sanitizeRequestInputs, stripDangerousKeys } from '../src/middleware/security.js';
 import { applyPrivateResponseHeaders, unlockDocument } from '../src/controllers/documentController.js';
@@ -255,6 +257,8 @@ test('sanitizeRequestInputs rejects malformed access-key headers and applyPrivat
   assert.equal(headers['Cache-Control'], 'no-store, no-cache, must-revalidate, private');
   assert.equal(headers.Pragma, 'no-cache');
   assert.equal(headers.Vary, 'x-doc-access-key');
+  assert.equal(headers['Referrer-Policy'], 'no-referrer');
+  assert.equal(headers['X-Robots-Tag'], 'noindex, nofollow');
 
   let nextCalled = false;
   sanitizeRequestInputs(
@@ -312,4 +316,113 @@ test('BlockLockManager prevents non-owner release and prunes expired TTL locks',
   assert.equal(second.ok, true);
   assert.equal(manager.releaseLock(docId, blockId, 'sock-other'), true);
   assert.deepEqual(manager.getRoomLocks(docId), {});
+});
+
+test('sanitizer blocks unclosed/double-encoded XSS, zero-width URI smuggling, and circular redaction', () => {
+  assert.equal(sanitizePlainText('&lt;img src=x onerror=alert(1)'), '');
+  assert.equal(
+    sanitizePlainText('&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;Safe'),
+    'Safe'
+  );
+  assert.equal(
+    sanitizePlainText('java\u200Bscript:alert(1) data:text/javascript,evil() clean'),
+    'alert(1) evil() clean'
+  );
+  assert.equal(sanitizePlainText('R&D: 1 < 2 && 3 > 1'), 'R&D: 1 < 2 && 3 > 1');
+
+  const circular = {
+    title: 'Private Spec',
+    accessKeyHash: 'secret-hash',
+    accessSalt: 'secret-salt',
+  };
+  circular.self = circular;
+  const redacted = redactSensitiveFields(circular);
+  assert.equal(redacted.title, 'Private Spec');
+  assert.equal(redacted.accessKeyHash, undefined);
+  assert.equal(redacted.accessSalt, undefined);
+  assert.equal(redacted.self, undefined);
+});
+
+test('attachSyncGateway persistRoom selects accessKeyHash and accessSalt when saving private docs', async () => {
+  let selectedFields = '';
+  let savedDoc = null;
+  const fakeDocId = '507f1f77bcf86cd799439011';
+  const blockId = uuidv4();
+
+  const mockDocumentModel = {
+    findById(id) {
+      assert.equal(id, fakeDocId);
+      return {
+        select(fields) {
+          selectedFields = fields;
+          return Promise.resolve({
+            _id: fakeDocId,
+            title: 'Private Spec',
+            visibility: 'private',
+            accessKeyHash: 'hash-123',
+            accessSalt: 'salt-123',
+            version: 1,
+            updatedAt: new Date('2026-12-20T00:00:00Z'),
+            rootBlocks: [],
+            markModified() {},
+            async save() {
+              if (!this.accessKeyHash || !this.accessSalt) {
+                throw new Error('Private documents require an access key');
+              }
+              savedDoc = {
+                title: this.title,
+                version: this.version,
+                rootBlocks: this.rootBlocks,
+              };
+            },
+          });
+        },
+      };
+    },
+  };
+
+  const httpServer = http.createServer();
+  const gateway = attachSyncGateway(httpServer, {
+    DocumentModel: mockDocumentModel,
+  });
+
+  try {
+    const ydoc = new Y.Doc();
+    populateYDocFromAst(
+      ydoc,
+      'Updated Private Spec',
+      [
+        {
+          blockId,
+          type: 'paragraph',
+          content: 'Persisted CRDT content',
+          attributes: {},
+          parentId: null,
+          order: 0,
+          children: [],
+        },
+      ],
+      'local'
+    );
+    gateway.rooms.set(fakeDocId, {
+      docId: fakeDocId,
+      ydoc,
+      ready: Promise.resolve(),
+      sockets: new Set(),
+      presence: new Map(),
+      persistTimer: null,
+      dirty: true,
+    });
+
+    const persisted = await gateway.persistRoom(fakeDocId);
+    assert.ok(persisted);
+    assert.equal(selectedFields, '+accessKeyHash +accessSalt');
+    assert.equal(savedDoc.title, 'Updated Private Spec');
+    assert.equal(savedDoc.version, 2);
+    assert.equal(savedDoc.rootBlocks[0].content, 'Persisted CRDT content');
+    ydoc.destroy();
+  } finally {
+    gateway.io.close();
+    httpServer.close();
+  }
 });

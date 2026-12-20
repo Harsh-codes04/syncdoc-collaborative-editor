@@ -6,9 +6,11 @@ import { stripDangerousKeys } from '../middleware/security.js';
 const { window } = new JSDOM('');
 const DOMPurify = createDOMPurify(window);
 
-const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g;
+const CONTROL_CHAR_PATTERN =
+  /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
-  /\b(?:javascript|vbscript):|\bdata\s*:\s*(?:text\/html|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
+  /\b(?:javascript|vbscript)\s*:|\bdata\s*:\s*(?:text\/html|text\/javascript|application\/(?:x-)?javascript|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
+const ENCODED_OR_TAG_OPEN_PATTERN = /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|#0*60|#x0*3c);/i;
 const DANGEROUS_CODE_XSS_PATTERN =
   /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SENSITIVE_DOCUMENT_KEYS = new Set([
@@ -26,16 +28,17 @@ const STRICT_PLAIN_CONFIG = {
 
 /**
  * Strips HTML/XSS payloads via strict DOMPurify passes, including entity-encoded
- * tags (e.g. `&lt;script&gt;`) while keeping ordinary comparison prose intact.
+ * and unclosed tags (e.g. `&lt;script&gt;`, `&lt;img src=x onerror=alert(1)`)
+ * while keeping ordinary comparison prose intact.
  */
 export function sanitizePlainText(value) {
   if (value === undefined || value === null) return '';
   let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
 
-  for (let pass = 0; pass < 3; pass += 1) {
+  for (let pass = 0; pass < 4; pass += 1) {
     const fragment = DOMPurify.sanitize(current, STRICT_PLAIN_CONFIG);
-    const next = fragment.textContent || '';
-    if (next === current || !/<[^>]*>/.test(next)) {
+    const next = (fragment.textContent || '').replace(CONTROL_CHAR_PATTERN, '');
+    if (next === current || !ENCODED_OR_TAG_OPEN_PATTERN.test(next)) {
       current = next;
       break;
     }
@@ -77,24 +80,41 @@ export function sanitizeAttributes(attributes) {
 
 /**
  * Recursively strips private credential fields from plain objects/arrays before
- * serialization or external emission.
+ * serialization or external emission, guarding against circular references.
  */
-export function redactSensitiveFields(value) {
+export function redactSensitiveFields(value, activeAncestors = new WeakSet()) {
   if (Array.isArray(value)) {
-    return value.map(redactSensitiveFields);
+    if (activeAncestors.has(value)) return undefined;
+    activeAncestors.add(value);
+    try {
+      return value.map((item) => redactSensitiveFields(item, activeAncestors));
+    } finally {
+      activeAncestors.delete(value);
+    }
   }
   if (!value || typeof value !== 'object') {
     return value;
   }
-
-  const cleaned = {};
-  for (const [key, entry] of Object.entries(value)) {
-    if (SENSITIVE_DOCUMENT_KEYS.has(key)) {
-      continue;
-    }
-    cleaned[key] = redactSensitiveFields(entry);
+  if (activeAncestors.has(value)) {
+    return undefined;
   }
-  return cleaned;
+
+  activeAncestors.add(value);
+  try {
+    const cleaned = {};
+    for (const [key, entry] of Object.entries(value)) {
+      if (SENSITIVE_DOCUMENT_KEYS.has(key)) {
+        continue;
+      }
+      const redacted = redactSensitiveFields(entry, activeAncestors);
+      if (redacted !== undefined) {
+        cleaned[key] = redacted;
+      }
+    }
+    return cleaned;
+  } finally {
+    activeAncestors.delete(value);
+  }
 }
 
 export function sanitizeAstBlocks(blocks = []) {

@@ -141,4 +141,14 @@ test('client XSS sanitizers strip dangerous tags, entity-decoded scripts, unsafe
   assert.equal(sanitized[0].attributes.accessKeyHash, undefined);
   assert.equal(sanitized[0].attributes.accessSalt, undefined);
   assert.equal(sanitized[0].attributes.note, 'alert(1)ok');
+
+  assert.equal(sanitizeClientText('&lt;img src=x onerror=alert(1)'), '');
+  assert.equal(
+    sanitizeClientText('&amp;lt;script&amp;gt;alert(1)&amp;lt;/script&amp;gt;Safe'),
+    'Safe'
+  );
+  assert.equal(
+    sanitizeClientText('java\u200Bscript:alert(1) data:text/javascript,bad() ok'),
+    'alert(1) bad() ok'
+  );
 });
