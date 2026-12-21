@@ -1,4 +1,4 @@
-import { AstValidationError } from './astValidator.js';
+import { AstValidationError, countBlocks } from './astValidator.js';
 import { astToMarkdown } from './markdownAstMapper.js';
 import { sanitizeCodeText, sanitizePlainText } from './sanitizer.js';
 
@@ -68,16 +68,16 @@ export function astNodesToHtml(blocks = [], depth = 0) {
     if (node.type === 'callout') {
       const text = escapeHtml(sanitizePlainText(node.content).trim());
       const nested = renderHtmlChildren(node.children, depth);
-      parts.push(
-        `<aside class="callout" role="note"><p class="callout-lead">${text}</p>${nested}</aside>`
-      );
+      const lead = text || !nested ? `<p class="callout-lead">${text}</p>` : '';
+      parts.push(`<aside class="callout" role="note">${lead}${nested}</aside>`);
       continue;
     }
 
     if (node.type === 'quote') {
       const text = escapeHtml(sanitizePlainText(node.content).trim());
       const nested = renderHtmlChildren(node.children, depth);
-      parts.push(`<blockquote><p>${text}</p>${nested}</blockquote>`);
+      const lead = text || !nested ? `<p>${text}</p>` : '';
+      parts.push(`<blockquote>${lead}${nested}</blockquote>`);
       continue;
     }
 
@@ -112,14 +112,16 @@ export function astToHtmlDocument(document = {}) {
   const owner = escapeHtml(sanitizePlainText(document.owner).trim() || 'Anonymous');
   const version = Number.isInteger(document.version) && document.version > 0 ? document.version : 1;
   const visibility = document.visibility === 'private' ? 'private' : 'workspace';
-  const bodyHtml = astNodesToHtml(document.rootBlocks || []);
+  const rootBlocks = Array.isArray(document.rootBlocks) ? document.rootBlocks : [];
+  const blockTotal = countBlocks(rootBlocks);
+  const bodyHtml = astNodesToHtml(rootBlocks);
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
   <title>${title}</title>
   <style>
     :root { color-scheme: light; }
@@ -208,6 +210,13 @@ export function astToHtmlDocument(document = {}) {
       line-height: 1.55;
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
+    footer.doc-footer {
+      margin-top: 2.5rem;
+      padding-top: 0.9rem;
+      border-top: 1px solid #e2e8f0;
+      font-size: 0.78rem;
+      color: #64748b;
+    }
     @media print {
       body { padding: 0; }
       figure.code-block, aside.callout, blockquote { break-inside: avoid; }
@@ -223,6 +232,7 @@ export function astToHtmlDocument(document = {}) {
     <article class="doc-body">
 ${bodyHtml || '<p>(Empty document)</p>'}
     </article>
+    <footer class="doc-footer">SyncDoc AST Export &middot; ${blockTotal} ${blockTotal === 1 ? 'block' : 'blocks'} &middot; Version ${version}</footer>
   </main>
 </body>
 </html>`;
@@ -315,12 +325,32 @@ function wrapCodeLines(text, maxChars) {
   return result.length > 0 ? result : [''];
 }
 
+function appendPdfPageFooters(pages, docTitle) {
+  const PAGE_WIDTH = 612;
+  const MARGIN_X = 54;
+  const totalPages = pages.length;
+  const normalizedTitle = normalizePdfText(docTitle).trim() || 'Untitled Technical Spec';
+  const footerTitle =
+    normalizedTitle.length > 56 ? `${normalizedTitle.slice(0, 53)}...` : normalizedTitle;
+
+  return pages.map((ops, index) => {
+    const pageLabel = `Page ${index + 1} of ${totalPages}`;
+    const rightX = PAGE_WIDTH - MARGIN_X - pageLabel.length * 4.7;
+    const footerOps = [
+      `q 0.88 0.91 0.94 RG 0.5 w ${MARGIN_X.toFixed(2)} 44.00 m ${(PAGE_WIDTH - MARGIN_X).toFixed(2)} 44.00 l S Q`,
+      `BT /F1 8.5 Tf 0.45 0.50 0.58 rg 1 0 0 1 ${MARGIN_X.toFixed(2)} 31.00 Tm (${escapePdfString(footerTitle)}) Tj ET`,
+      `BT /F1 8.5 Tf 0.45 0.50 0.58 rg 1 0 0 1 ${rightX.toFixed(2)} 31.00 Tm (${escapePdfString(pageLabel)}) Tj ET`,
+    ];
+    return [...ops, ...footerOps].join('\n');
+  });
+}
+
 function buildPdfLayoutOps(document = {}) {
   const PAGE_WIDTH = 612;
   const PAGE_HEIGHT = 792;
   const MARGIN_X = 54;
   const MARGIN_TOP = 56;
-  const MARGIN_BOTTOM = 54;
+  const MARGIN_BOTTOM = 62;
   const CONTENT_WIDTH = PAGE_WIDTH - MARGIN_X * 2;
 
   const pages = [[]];
@@ -381,8 +411,11 @@ function buildPdfLayoutOps(document = {}) {
         const size = level === 1 ? 16 : level === 2 ? 13.5 : 11.5;
         const leading = size + 6;
         const maxChars = Math.floor(availWidth / (size * 0.54));
+        const lines = wrapTextLines(sanitizePlainText(node.content).trim(), maxChars);
+        // Keep headings off the very bottom edge of a page.
+        ensureSpace(leading + 18);
         y -= 4;
-        for (const line of wrapTextLines(sanitizePlainText(node.content).trim(), maxChars)) {
+        for (const line of lines) {
           drawTextLine(line, { x: leftX, font: 'F2', size, leading });
         }
         y -= 2;
@@ -400,6 +433,8 @@ function buildPdfLayoutOps(document = {}) {
           sanitizeCodeText(node.content),
           Math.floor((availWidth - 16) / 5.7)
         );
+        // Keep the language caption attached to at least the first line of code.
+        ensureSpace(13 + 14);
         drawTextLine(`[${lang.toUpperCase()}]`, {
           x: leftX,
           font: 'F2',
@@ -425,22 +460,25 @@ function buildPdfLayoutOps(document = {}) {
       }
 
       if (node.type === 'callout') {
-        const lines = wrapTextLines(
-          sanitizePlainText(node.content).trim(),
-          Math.floor((availWidth - 14) / 5.8)
-        );
-        for (const line of lines) {
-          ensureSpace(16);
-          pushOp(
-            `q 0.31 0.27 0.90 rg ${leftX.toFixed(2)} ${(y - 3).toFixed(2)} 3 15 re f Q`
+        const calloutText = sanitizePlainText(node.content).trim();
+        if (calloutText || !node.children?.length) {
+          const lines = wrapTextLines(
+            calloutText,
+            Math.floor((availWidth - 14) / 5.8)
           );
-          drawTextLine(line, {
-            x: leftX + 10,
-            font: 'F2',
-            size: 10.5,
-            color: '0.15 0.18 0.38',
-            leading: 16,
-          });
+          for (const line of lines) {
+            ensureSpace(16);
+            pushOp(
+              `q 0.31 0.27 0.90 rg ${leftX.toFixed(2)} ${(y - 3).toFixed(2)} 3 15 re f Q`
+            );
+            drawTextLine(line, {
+              x: leftX + 10,
+              font: 'F2',
+              size: 10.5,
+              color: '0.15 0.18 0.38',
+              leading: 16,
+            });
+          }
         }
         if (node.children?.length) {
           renderBlocks(node.children, depth + 1);
@@ -450,22 +488,25 @@ function buildPdfLayoutOps(document = {}) {
       }
 
       if (node.type === 'quote') {
-        const lines = wrapTextLines(
-          sanitizePlainText(node.content).trim(),
-          Math.floor((availWidth - 14) / 5.6)
-        );
-        for (const line of lines) {
-          ensureSpace(15);
-          pushOp(
-            `q 0.58 0.64 0.72 rg ${leftX.toFixed(2)} ${(y - 3).toFixed(2)} 2.5 14 re f Q`
+        const quoteText = sanitizePlainText(node.content).trim();
+        if (quoteText || !node.children?.length) {
+          const lines = wrapTextLines(
+            quoteText,
+            Math.floor((availWidth - 14) / 5.6)
           );
-          drawTextLine(line, {
-            x: leftX + 10,
-            font: 'F4',
-            size: 10.5,
-            color: '0.28 0.33 0.41',
-            leading: 15,
-          });
+          for (const line of lines) {
+            ensureSpace(15);
+            pushOp(
+              `q 0.58 0.64 0.72 rg ${leftX.toFixed(2)} ${(y - 3).toFixed(2)} 2.5 14 re f Q`
+            );
+            drawTextLine(line, {
+              x: leftX + 10,
+              font: 'F4',
+              size: 10.5,
+              color: '0.28 0.33 0.41',
+              leading: 15,
+            });
+          }
         }
         if (node.children?.length) {
           renderBlocks(node.children, depth + 1);
@@ -529,7 +570,7 @@ function buildPdfLayoutOps(document = {}) {
     renderBlocks(blocks);
   }
 
-  return pages.map((ops) => ops.join('\n'));
+  return appendPdfPageFooters(pages, cleanTitle);
 }
 
 export function astToPdfBuffer(document = {}) {
@@ -537,7 +578,7 @@ export function astToPdfBuffer(document = {}) {
 
   // PDF object IDs:
   // 1: Catalog, 2: Pages, 3..6: Standard Type1 Fonts,
-  // then for each page i: (7 + 2*i) = Page, (8 + 2*i) = Content stream
+  // 7..6+2*N: Page/Content pairs, last object: Document Info dictionary
   const objects = new Map();
   const pageCount = pageStreams.length;
   const firstPageId = 7;
@@ -561,14 +602,26 @@ export function astToPdfBuffer(document = {}) {
     );
   }
 
+  const infoId = firstPageId + pageCount * 2;
+  const safeTitle = normalizePdfText(
+    sanitizePlainText(document.title).trim() || 'Untitled Technical Spec'
+  );
+  const safeAuthor = normalizePdfText(
+    sanitizePlainText(document.owner).trim() || 'Anonymous'
+  );
+
   objects.set(1, '<< /Type /Catalog /Pages 2 0 R >>');
   objects.set(2, `<< /Type /Pages /Kids [${pageKids.join(' ')}] /Count ${pageCount} >>`);
   objects.set(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   objects.set(4, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
   objects.set(5, '<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>');
   objects.set(6, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Oblique >>');
+  objects.set(
+    infoId,
+    `<< /Title (${escapePdfString(safeTitle)}) /Author (${escapePdfString(safeAuthor)}) /Subject (SyncDoc AST Technical Specification) /Creator (SyncDoc AST Engine) /Producer (SyncDoc PDF 1.4 Pipeline) >>`
+  );
 
-  const maxId = firstPageId + pageCount * 2 - 1;
+  const maxId = infoId;
   const chunks = ['%PDF-1.4\n'];
   let offset = Buffer.byteLength(chunks[0], 'latin1');
   const offsets = [0];
@@ -587,7 +640,9 @@ export function astToPdfBuffer(document = {}) {
   }
 
   chunks.push(`xref\n0 ${maxId + 1}\n${xrefRows.join('')}`);
-  chunks.push(`trailer\n<< /Size ${maxId + 1} /Root 1 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`);
+  chunks.push(
+    `trailer\n<< /Size ${maxId + 1} /Root 1 0 R /Info ${infoId} 0 R >>\nstartxref\n${xrefOffset}\n%%EOF\n`
+  );
 
   return Buffer.from(chunks.join(''), 'latin1');
 }

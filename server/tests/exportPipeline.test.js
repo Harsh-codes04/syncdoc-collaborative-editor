@@ -135,6 +135,8 @@ test('astToHtmlDocument renders recursive AST nodes, escapes code, strips XSS, a
 
   assert.match(html, /^<!DOCTYPE html>/);
   assert.match(html, /Content-Security-Policy/);
+  assert.match(html, /script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'/);
+  assert.match(html, /<footer class="doc-footer">SyncDoc AST Export &middot; 11 blocks &middot; Version 3<\/footer>/);
   assert.match(html, /<h1>System Overview<\/h1>/);
   assert.match(html, /<aside class="callout" role="note">/);
   assert.match(html, /<blockquote><p>Predictable AST invariants keep CRDT merges safe\.<\/p><\/blockquote>/);
@@ -272,4 +274,133 @@ test('exportDocument controller rejects invalid document ID with 400', async () 
   await exportDocument(req, res);
   assert.equal(statusCode, 400);
   assert.equal(jsonBody?.error, 'Invalid document ID');
+});
+
+test('astToPdfBuffer writes sanitized /Info metadata, accurate /Info xref offset, and Page X of Y footers', () => {
+  const doc = createSampleDocument();
+  doc.title = 'Spec <script>alert(1)</script> (PDF)';
+  doc.owner = 'Harsh <img src=x onerror=alert(1)>';
+  for (let i = 0; i < 65; i += 1) {
+    doc.rootBlocks.push({
+      blockId: uuidv4(),
+      type: 'paragraph',
+      content: `Footer pagination check ${i + 1}: verifying Page X of Y labels and xref table.`,
+      attributes: {},
+      parentId: null,
+      order: 6 + i,
+      children: [],
+    });
+  }
+
+  const pdfText = astToPdfBuffer(doc).toString('latin1');
+  const countMatch = /\/Type \/Pages \/Kids \[.*\] \/Count (\d+)/.exec(pdfText);
+  assert.ok(countMatch);
+  const pageCount = Number(countMatch[1]);
+  assert.ok(pageCount >= 2);
+
+  assert.match(pdfText, /\(Page 1 of \d+\) Tj/);
+  assert.ok(pdfText.includes(`(Page ${pageCount} of ${pageCount}) Tj`));
+
+  const trailerInfoMatch = /\/Info (\d+) 0 R/.exec(pdfText);
+  assert.ok(trailerInfoMatch);
+  const infoId = Number(trailerInfoMatch[1]);
+
+  const startXrefMatch = /startxref\n(\d+)\n%%EOF/.exec(pdfText);
+  assert.ok(startXrefMatch);
+  const xrefSection = pdfText.slice(Number(startXrefMatch[1])).split('\n');
+  const infoEntry = xrefSection[2 + infoId];
+  const infoOffset = Number(infoEntry.slice(0, 10));
+  assert.equal(pdfText.slice(infoOffset, infoOffset + `${infoId} 0 obj`.length), `${infoId} 0 obj`);
+
+  assert.match(pdfText, /\/Title \(Spec  \\\(PDF\\\)\)|\/Title \(Spec \\\(PDF\\\)\)/);
+  assert.match(pdfText, /\/Author \(Harsh\)/);
+  assert.match(pdfText, /\/Producer \(SyncDoc PDF 1\.4 Pipeline\)/);
+  assert.equal(pdfText.includes('<script>'), false);
+  assert.equal(pdfText.includes('sensitive-hash-must-not-leak'), false);
+});
+
+test('HTML and PDF exporters keep code captions attached across page breaks and omit empty container leads', () => {
+  const calloutId = uuidv4();
+  const quoteId = uuidv4();
+  const blocks = [
+    {
+      blockId: calloutId,
+      type: 'callout',
+      content: '   ',
+      attributes: {},
+      parentId: null,
+      order: 0,
+      children: [
+        {
+          blockId: uuidv4(),
+          type: 'paragraph',
+          content: 'Nested callout child only',
+          attributes: {},
+          parentId: calloutId,
+          order: 0,
+          children: [],
+        },
+      ],
+    },
+    {
+      blockId: quoteId,
+      type: 'quote',
+      content: '',
+      attributes: {},
+      parentId: null,
+      order: 1,
+      children: [
+        {
+          blockId: uuidv4(),
+          type: 'paragraph',
+          content: 'Nested quote child only',
+          attributes: {},
+          parentId: quoteId,
+          order: 0,
+          children: [],
+        },
+      ],
+    },
+  ];
+
+  const html = astNodesToHtml(blocks);
+  assert.equal(html.includes('<p class="callout-lead"></p>'), false);
+  assert.equal(html.includes('<blockquote><p></p>'), false);
+  assert.match(html, /<aside class="callout" role="note"><p>Nested callout child only<\/p><\/aside>/);
+  assert.match(html, /<blockquote><p>Nested quote child only<\/p><\/blockquote>/);
+
+  // Fill page 1 right up to the threshold before a code block so its caption must move with its code line.
+  const paddedBlocks = [];
+  for (let i = 0; i < 33; i += 1) {
+    paddedBlocks.push({
+      blockId: uuidv4(),
+      type: 'paragraph',
+      content: `Filler line ${i + 1}`,
+      attributes: {},
+      parentId: null,
+      order: i,
+      children: [],
+    });
+  }
+  paddedBlocks.push({
+    blockId: uuidv4(),
+    type: 'code',
+    content: 'const keptTogether = true;',
+    attributes: { language: 'typescript' },
+    parentId: null,
+    order: 33,
+    children: [],
+  });
+
+  const pdfText = astToPdfBuffer({
+    title: 'Orphan Prevention Spec',
+    owner: 'Engineer',
+    rootBlocks: paddedBlocks,
+  }).toString('latin1');
+
+  const streamMatches = [...pdfText.matchAll(/stream\n([\s\S]*?)\nendstream/g)].map((m) => m[1]);
+  assert.ok(streamMatches.length >= 2);
+  const pageWithCaption = streamMatches.find((stream) => stream.includes('([TYPESCRIPT]) Tj'));
+  assert.ok(pageWithCaption);
+  assert.equal(pageWithCaption.includes('(const keptTogether = true;) Tj'), true);
 });
