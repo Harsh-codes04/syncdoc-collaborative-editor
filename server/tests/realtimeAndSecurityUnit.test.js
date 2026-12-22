@@ -3,9 +3,14 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import * as Y from 'yjs';
 import { v4 as uuidv4 } from 'uuid';
+import { io as ioClient } from '../../client/node_modules/socket.io-client/build/esm/index.js';
 import { BlockLockManager } from '../src/realtime/blockLockManager.js';
 import { attachSyncGateway } from '../src/realtime/syncGateway.js';
-import { extractAstFromYDoc, populateYDocFromAst } from '../src/realtime/yjsAstBridge.js';
+import {
+  extractAstFromYDoc,
+  populateYDocFromAst,
+  sanitizeYDocAst,
+} from '../src/realtime/yjsAstBridge.js';
 import { hasDangerousKey, sanitizeRequestInputs, stripDangerousKeys } from '../src/middleware/security.js';
 import { applyPrivateResponseHeaders, unlockDocument } from '../src/controllers/documentController.js';
 import {
@@ -424,5 +429,196 @@ test('attachSyncGateway persistRoom selects accessKeyHash and accessSalt when sa
   } finally {
     gateway.io.close();
     httpServer.close();
+  }
+});
+
+test('sanitizer blocks double-encoded URIs, semicolon-less entities, tab-split schemes, and prototype keys', () => {
+  assert.equal(
+    sanitizePlainText('&amp;#x6a;avascript:alert(1)safe'),
+    'alert(1)safe'
+  );
+  assert.equal(
+    sanitizePlainText('&amp;#x3cimg src=x onerror=alert(1)'),
+    ''
+  );
+  assert.equal(
+    sanitizePlainText('java\tscript:alert(1) vb\nscript:evil() data:text/xml;base64,PHN2Zz4= ok'),
+    'alert(1) evil() PHN2Zz4= ok'
+  );
+
+  const polluted = JSON.parse('{"title":"Spec","__proto__":{"pwn":true},"constructor":"bad","accessKeyHash":"h"}');
+  const redacted = redactSensitiveFields(polluted);
+  assert.deepEqual(redacted, { title: 'Spec' });
+  assert.equal(Object.hasOwn(redacted, '__proto__'), false);
+  assert.equal(Object.hasOwn(redacted, 'constructor'), false);
+});
+
+test('sanitizeYDocAst strips CRDT XSS and forbidden attributes while leaving clean docs untouched', () => {
+  const blockId = uuidv4();
+  const codeId = uuidv4();
+  const ydoc = new Y.Doc();
+
+  populateYDocFromAst(
+    ydoc,
+    '<script>alert(1)</script>CRDT Security Spec',
+    [
+      {
+        blockId,
+        type: 'paragraph',
+        content: '<img src=x onerror=alert(1)>Safe body',
+        attributes: {
+          $where: '1 == 1',
+          'nested.key': 'bad',
+          accessKeyHash: 'leak',
+          accessSalt: 'leak',
+          note: 'java\tscript:alert(1)clean',
+        },
+        parentId: null,
+        order: 0,
+        children: [],
+      },
+      {
+        blockId: codeId,
+        type: 'code',
+        content: 'const items: Array<string> = []; <script>evil()</script>',
+        attributes: { language: 'typescript' },
+        parentId: null,
+        order: 1,
+        children: [],
+      },
+    ],
+    'init'
+  );
+
+  // Inject __proto__ key directly into Y.Map to test prototype-key scrubbing.
+  ydoc.getMap('nodes').get(blockId).get('attributes').set('__proto__', 'pollute');
+
+  const changed = sanitizeYDocAst(ydoc, 'server-sanitize');
+  assert.equal(changed, true);
+
+  const ast = extractAstFromYDoc(ydoc);
+  assert.equal(ast.title, 'CRDT Security Spec');
+  assert.equal(ast.rootBlocks[0].content, 'Safe body');
+  assert.deepEqual(ast.rootBlocks[0].attributes, { note: 'alert(1)clean' });
+  assert.equal(ast.rootBlocks[1].content, 'const items: Array<string> = []; evil()');
+
+  // Second pass on already-clean Y.Doc must be a no-op.
+  assert.equal(sanitizeYDocAst(ydoc, 'server-sanitize'), false);
+  ydoc.destroy();
+});
+
+test('attachSyncGateway rejects oversized join keys and sanitizes malicious yjs:update payloads in flight', async () => {
+  const docId = '507f1f77bcf86cd799439022';
+  const blockId = uuidv4();
+  const mockDocumentModel = {
+    findById(id) {
+      assert.equal(id, docId);
+      return {
+        select() {
+          return Promise.resolve({
+            _id: docId,
+            title: 'Gateway Spec',
+            visibility: 'workspace',
+            version: 1,
+            rootBlocks: [
+              {
+                blockId,
+                type: 'paragraph',
+                content: 'Initial',
+                attributes: {},
+                parentId: null,
+                order: 0,
+                children: [],
+              },
+            ],
+            markModified() {},
+            async save() {},
+          });
+        },
+      };
+    },
+  };
+
+  const httpServer = http.createServer();
+  const gateway = attachSyncGateway(httpServer, {
+    DocumentModel: mockDocumentModel,
+    persistDebounceMs: 60_000,
+  });
+
+  await new Promise((resolve) => httpServer.listen(0, resolve));
+  const { port } = httpServer.address();
+  const url = `http://127.0.0.1:${port}`;
+
+  const peerA = ioClient(url, { transports: ['websocket'] });
+  const peerB = ioClient(url, { transports: ['websocket'] });
+
+  try {
+    await Promise.all([
+      new Promise((resolve) => peerA.once('connect', resolve)),
+      new Promise((resolve) => peerB.once('connect', resolve)),
+    ]);
+
+    const badKeyErrPromise = new Promise((resolve) => peerA.once('sync:error', resolve));
+    peerA.emit('join-document', {
+      docId,
+      accessKey: 'k'.repeat(300),
+      user: { userId: 'u-a', name: 'Alice' },
+    });
+    const badKeyErr = await badKeyErrPromise;
+    assert.equal(badKeyErr.requiresKey, true);
+    assert.equal(badKeyErr.error, 'Invalid access key length');
+
+    const initA = new Promise((resolve) => peerA.once('yjs:init', resolve));
+    const initB = new Promise((resolve) => peerB.once('yjs:init', resolve));
+    peerA.emit('join-document', { docId, user: { userId: 'u-a', name: 'Alice' } });
+    peerB.emit('join-document', { docId, user: { userId: 'u-b', name: 'Bob' } });
+    const [aData, bData] = await Promise.all([initA, initB]);
+
+    const yA = new Y.Doc();
+    const yB = new Y.Doc();
+    Y.applyUpdate(yA, new Uint8Array(aData.update), 'remote');
+    Y.applyUpdate(yB, new Uint8Array(bData.update), 'remote');
+
+    const peerASanitized = new Promise((resolve) => peerA.once('yjs:update', resolve));
+    const peerBSanitized = new Promise((resolve) => peerB.once('yjs:update', resolve));
+
+    let maliciousUpdate = null;
+    yA.on('update', (u, origin) => {
+      if (origin === 'local') maliciousUpdate = u;
+    });
+    yA.transact(() => {
+      const yText = yA.getMap('nodes').get(blockId).get('content');
+      yText.delete(0, yText.length);
+      yText.insert(0, '<img src=x onerror=alert(1)>Clean update');
+      yA.getMap('nodes').get(blockId).get('attributes').set('accessKeyHash', 'leak');
+    }, 'local');
+
+    peerA.emit('yjs:update', { update: maliciousUpdate });
+
+    const [aPayload, bPayload] = await Promise.all([peerASanitized, peerBSanitized]);
+    Y.applyUpdate(yA, new Uint8Array(aPayload.update), 'remote');
+    Y.applyUpdate(yB, new Uint8Array(bPayload.update), 'remote');
+
+    const astA = extractAstFromYDoc(yA);
+    const astB = extractAstFromYDoc(yB);
+    assert.equal(astA.rootBlocks[0].content, 'Clean update');
+    assert.equal(astB.rootBlocks[0].content, 'Clean update');
+    assert.equal(astB.rootBlocks[0].attributes.accessKeyHash, undefined);
+
+    yA.destroy();
+    yB.destroy();
+  } finally {
+    for (const room of gateway.rooms.values()) {
+      if (room.persistTimer) {
+        clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      room.ydoc.destroy();
+    }
+    gateway.rooms.clear();
+    peerA.disconnect();
+    peerB.disconnect();
+    gateway.io.close();
+    await new Promise((resolve) => httpServer.close(resolve));
   }
 });

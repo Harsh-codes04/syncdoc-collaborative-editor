@@ -1,4 +1,19 @@
 import * as Y from 'yjs';
+import { sanitizeCodeText, sanitizePlainText } from '../utils/sanitizer.js';
+
+const FORBIDDEN_ATTR_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+  'accessKey',
+  'accessKeyHash',
+  'accessSalt',
+  '__v',
+]);
 
 export function applyTextDiff(yText, nextValue) {
   const prevValue = yText.toString();
@@ -134,4 +149,84 @@ export function extractAstFromYDoc(ydoc) {
     title: yMeta.get('title') || 'Untitled Technical Spec',
     rootBlocks: buildList(yRootIds.toArray(), null),
   };
+}
+
+/**
+ * Sanitizes Y.Doc title, block text, and block attributes in-place so raw CRDT
+ * updates cannot propagate XSS payloads, NoSQL operators, or sensitive keys.
+ */
+export function sanitizeYDocAst(ydoc, origin = 'server-sanitize') {
+  if (!ydoc) return false;
+
+  const yMeta = ydoc.getMap('meta');
+  const yNodes = ydoc.getMap('nodes');
+  const pendingOps = [];
+
+  const rawTitle = yMeta.get('title');
+  if (typeof rawTitle === 'string') {
+    const cleanTitle = sanitizePlainText(rawTitle);
+    if (cleanTitle !== rawTitle) {
+      pendingOps.push(() => yMeta.set('title', cleanTitle));
+    }
+  } else if (rawTitle !== undefined) {
+    pendingOps.push(() => yMeta.set('title', 'Untitled Technical Spec'));
+  }
+
+  for (const [, yNode] of yNodes.entries()) {
+    if (!yNode || typeof yNode.get !== 'function') continue;
+
+    const nodeType = yNode.get('type');
+    const yContent = yNode.get('content');
+    if (yContent && typeof yContent.toString === 'function') {
+      const rawContent = yContent.toString();
+      const safeContent =
+        nodeType === 'code'
+          ? sanitizeCodeText(rawContent)
+          : sanitizePlainText(rawContent);
+      if (safeContent !== rawContent) {
+        pendingOps.push(() => applyTextDiff(yContent, safeContent));
+      }
+    }
+
+    const yAttrs = yNode.get('attributes');
+    if (yAttrs && typeof yAttrs.entries === 'function') {
+      for (const [key, val] of Array.from(yAttrs.entries())) {
+        if (
+          typeof key !== 'string' ||
+          !key ||
+          key.startsWith('$') ||
+          key.includes('.') ||
+          FORBIDDEN_ATTR_KEYS.has(key)
+        ) {
+          pendingOps.push(() => yAttrs.delete(key));
+          continue;
+        }
+
+        if (typeof val === 'string') {
+          const safeVal = sanitizePlainText(val).trim();
+          if (safeVal !== val) {
+            pendingOps.push(() => yAttrs.set(key, safeVal));
+          }
+        } else if (typeof val === 'number') {
+          if (!Number.isFinite(val)) {
+            pendingOps.push(() => yAttrs.delete(key));
+          }
+        } else if (typeof val !== 'boolean') {
+          pendingOps.push(() => yAttrs.delete(key));
+        }
+      }
+    }
+  }
+
+  if (pendingOps.length === 0) {
+    return false;
+  }
+
+  ydoc.transact(() => {
+    for (const applyOp of pendingOps) {
+      applyOp();
+    }
+  }, origin);
+
+  return true;
 }

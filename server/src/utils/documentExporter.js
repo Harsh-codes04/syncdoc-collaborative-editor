@@ -115,13 +115,17 @@ export function astToHtmlDocument(document = {}) {
   const rootBlocks = Array.isArray(document.rootBlocks) ? document.rootBlocks : [];
   const blockTotal = countBlocks(rootBlocks);
   const bodyHtml = astNodesToHtml(rootBlocks);
+  const robotsMeta =
+    visibility === 'private'
+      ? '\n  <meta name="robots" content="noindex, nofollow" />'
+      : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none';" />${robotsMeta}
   <title>${title}</title>
   <style>
     :root { color-scheme: light; }

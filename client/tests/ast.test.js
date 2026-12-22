@@ -151,4 +151,22 @@ test('client XSS sanitizers strip dangerous tags, entity-decoded scripts, unsafe
     sanitizeClientText('java\u200Bscript:alert(1) data:text/javascript,bad() ok'),
     'alert(1) bad() ok'
   );
+  assert.equal(
+    sanitizeClientText('&amp;#x6a;avascript:alert(1)safe'),
+    'alert(1)safe'
+  );
+  assert.equal(
+    sanitizeClientText('&amp;#60img src=x onerror=alert(1)'),
+    ''
+  );
+  assert.equal(
+    sanitizeClientText('java\tscript:alert(1) vb\nscript:evil() data:text/xml,x ok'),
+    'alert(1) evil() x ok'
+  );
+
+  const protoPayload = JSON.parse(
+    '[{"blockId":"b2","type":"paragraph","content":"Clean","attributes":{"__proto__":{"x":1},"constructor":"bad","a.b":"dot","accessKey":"secret"},"parentId":null,"order":0,"children":[]}]'
+  );
+  const cleanedProto = sanitizeAstNodesClient(protoPayload);
+  assert.deepEqual(cleanedProto[0].attributes, {});
 });

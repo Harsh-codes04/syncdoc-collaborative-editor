@@ -9,8 +9,9 @@ const DOMPurify = createDOMPurify(window);
 const CONTROL_CHAR_PATTERN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
-  /\b(?:javascript|vbscript)\s*:|\bdata\s*:\s*(?:text\/html|text\/javascript|application\/(?:x-)?javascript|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
-const ENCODED_OR_TAG_OPEN_PATTERN = /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|#0*60|#x0*3c);/i;
+  /\bj[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bv[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bdata\s*:\s*(?:text\/(?:html|javascript|xml)|application\/(?:x-)?javascript|application\/(?:xhtml\+)?xml|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
+const ENCODED_OR_TAG_OPEN_PATTERN =
+  /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|amp|colon|#0*\d{1,7}|#x0*[0-9a-f]{1,6});?/i;
 const DANGEROUS_CODE_XSS_PATTERN =
   /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SENSITIVE_DOCUMENT_KEYS = new Set([
@@ -18,6 +19,15 @@ const SENSITIVE_DOCUMENT_KEYS = new Set([
   'accessKeyHash',
   'accessSalt',
   '__v',
+]);
+const FORBIDDEN_OBJECT_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
 ]);
 
 const STRICT_PLAIN_CONFIG = {
@@ -103,7 +113,7 @@ export function redactSensitiveFields(value, activeAncestors = new WeakSet()) {
   try {
     const cleaned = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (SENSITIVE_DOCUMENT_KEYS.has(key)) {
+      if (SENSITIVE_DOCUMENT_KEYS.has(key) || FORBIDDEN_OBJECT_KEYS.has(key)) {
         continue;
       }
       const redacted = redactSensitiveFields(entry, activeAncestors);

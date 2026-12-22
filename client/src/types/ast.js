@@ -40,20 +40,44 @@ export const CODE_LANGUAGES = [
 const CONTROL_CHAR_PATTERN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
-  /\b(?:javascript|vbscript)\s*:|\bdata\s*:\s*(?:text\/html|text\/javascript|application\/(?:x-)?javascript|image\/svg\+xml|application\/xhtml\+xml)\b[,:;]?/gi;
-const ENCODED_OR_TAG_OPEN_PATTERN = /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|#0*60|#x0*3c);/i;
+  /\bj[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bv[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bdata\s*:\s*(?:text\/(?:html|javascript|xml)|application\/(?:x-)?javascript|application\/(?:xhtml\+)?xml|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
+const ENCODED_OR_TAG_OPEN_PATTERN =
+  /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|amp|colon|#0*\d{1,7}|#x0*[0-9a-f]{1,6});?/i;
 const FALLBACK_DANGEROUS_HTML_PATTERN =
   /<\s*(?:script|style)\b[^>]*>[\s\S]*?<\s*\/\s*(?:script|style)\s*>|<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base|svg|img|style|form)\b[^>]*>?|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const FALLBACK_CODE_XSS_PATTERN =
   /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SENSITIVE_NODE_KEYS = new Set(['accessKey', 'accessKeyHash', 'accessSalt', '__v']);
+const FORBIDDEN_NODE_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  '__defineGetter__',
+  '__defineSetter__',
+  '__lookupGetter__',
+  '__lookupSetter__',
+]);
+
+function decodeNumericEntity(raw, radix) {
+  const code = Number.parseInt(raw, radix);
+  if (!Number.isFinite(code) || code < 0x09 || code > 0x10ffff) return '';
+  if (code >= 0xd800 && code <= 0xdfff) return '';
+  return String.fromCodePoint(code);
+}
+
+function hasUnsafeUri(text) {
+  UNSAFE_URI_PATTERN.lastIndex = 0;
+  return UNSAFE_URI_PATTERN.test(text);
+}
 
 function decodeCommonEntities(text) {
   return text
-    .replace(/&lt;|&#0*60;|&#x0*3c;/gi, '<')
-    .replace(/&gt;|&#0*62;|&#x0*3e;/gi, '>')
+    .replace(/&#x0*([0-9a-f]{1,6});?/gi, (_m, hex) => decodeNumericEntity(hex, 16))
+    .replace(/&#0*(\d{1,7});?/g, (_m, dec) => decodeNumericEntity(dec, 10))
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&colon;/gi, ':')
     .replace(/&quot;/gi, '"')
-    .replace(/&#39;/g, "'")
     .replace(/&amp;/gi, '&');
 }
 
@@ -81,7 +105,11 @@ export function sanitizeClientText(value) {
   for (let pass = 0; pass < 4; pass += 1) {
     const stripped = current.replace(FALLBACK_DANGEROUS_HTML_PATTERN, '');
     const decoded = decodeCommonEntities(stripped).replace(CONTROL_CHAR_PATTERN, '');
-    if (decoded === current || !ENCODED_OR_TAG_OPEN_PATTERN.test(decoded)) {
+    if (decoded === current) {
+      current = stripped;
+      break;
+    }
+    if (!ENCODED_OR_TAG_OPEN_PATTERN.test(decoded) && !hasUnsafeUri(decoded)) {
       current = stripped;
       break;
     }
@@ -108,7 +136,14 @@ export function sanitizeAstNodesClient(nodes = []) {
         : {};
     const safeAttrs = {};
     for (const [key, val] of Object.entries(rawAttrs)) {
-      if (key.startsWith('$') || SENSITIVE_NODE_KEYS.has(key)) continue;
+      if (
+        key.startsWith('$') ||
+        key.includes('.') ||
+        SENSITIVE_NODE_KEYS.has(key) ||
+        FORBIDDEN_NODE_KEYS.has(key)
+      ) {
+        continue;
+      }
       if (typeof val === 'string') {
         safeAttrs[key] = sanitizeClientText(val).trim();
       } else if (typeof val === 'number' && Number.isFinite(val)) {

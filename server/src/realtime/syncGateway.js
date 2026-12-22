@@ -5,9 +5,14 @@ import { authorizeDocumentAccess } from '../controllers/documentController.js';
 import { sanitizePlainText, sanitizeSelectionBounds } from '../utils/sanitizer.js';
 import { getAllowedOrigins } from '../app.js';
 import { BlockLockManager } from './blockLockManager.js';
-import { extractAstFromYDoc, populateYDocFromAst } from './yjsAstBridge.js';
+import {
+  extractAstFromYDoc,
+  populateYDocFromAst,
+  sanitizeYDocAst,
+} from './yjsAstBridge.js';
 
 const MAX_YJS_UPDATE_BYTES = 1_048_576;
+const MAX_ACCESS_KEY_LENGTH = 256;
 
 const PRESENCE_PALETTE = [
   '#4f46e5',
@@ -69,6 +74,7 @@ export function attachSyncGateway(httpServer, options = {}) {
         (await DocumentModel.findById(docId).select('+accessKeyHash +accessSalt'));
       if (sourceDoc) {
         populateYDocFromAst(ydoc, sourceDoc.title, sourceDoc.rootBlocks, 'mongo-load');
+        sanitizeYDocAst(ydoc, 'mongo-load');
       }
     } finally {
       resolveReady();
@@ -174,7 +180,19 @@ export function attachSyncGateway(httpServer, options = {}) {
         return;
       }
 
-      const auth = await authorizeDocumentAccess(docId, accessKey);
+      if (
+        accessKey !== undefined &&
+        accessKey !== null &&
+        (typeof accessKey !== 'string' || accessKey.length > MAX_ACCESS_KEY_LENGTH)
+      ) {
+        socket.emit('sync:error', {
+          error: 'Invalid access key length',
+          requiresKey: true,
+        });
+        return;
+      }
+
+      const auth = await authorizeDocumentAccess(docId, accessKey, DocumentModel);
 
       if (auth.errorStatus) {
         socket.emit('sync:error', {
@@ -249,10 +267,34 @@ export function attachSyncGateway(httpServer, options = {}) {
           });
           return;
         }
-        Y.applyUpdate(room.ydoc, updateBytes, socket.id);
-        socket.to(`doc:${docId}`).emit('yjs:update', {
-          update: Buffer.from(updateBytes),
-        });
+
+        let sanitizeDelta = null;
+        const captureSanitize = (update, origin) => {
+          if (origin === 'server-sanitize') {
+            sanitizeDelta = update;
+          }
+        };
+        room.ydoc.on('update', captureSanitize);
+        try {
+          Y.applyUpdate(room.ydoc, updateBytes, socket.id);
+          sanitizeYDocAst(room.ydoc, 'server-sanitize');
+        } finally {
+          room.ydoc.off('update', captureSanitize);
+        }
+
+        if (sanitizeDelta) {
+          const mergedPeerUpdate = Y.mergeUpdates([updateBytes, sanitizeDelta]);
+          socket.to(`doc:${docId}`).emit('yjs:update', {
+            update: Buffer.from(mergedPeerUpdate),
+          });
+          socket.emit('yjs:update', {
+            update: Buffer.from(sanitizeDelta),
+          });
+        } else {
+          socket.to(`doc:${docId}`).emit('yjs:update', {
+            update: Buffer.from(updateBytes),
+          });
+        }
         schedulePersist(docId);
       } catch {
         socket.emit('sync:error', { error: 'Malformed CRDT update payload' });

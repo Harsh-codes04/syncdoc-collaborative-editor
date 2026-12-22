@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
 import * as Y from 'yjs';
 import { clearStoredAccessKey, getStoredAccessKey } from '../api/documentsApi.js';
-import { sanitizeClientText } from '../types/ast.js';
+import { sanitizeAstNodesClient, sanitizeClientText } from '../types/ast.js';
 import {
   applyBlockPatchToYDoc,
   applyTitleEditToYDoc,
@@ -97,6 +97,17 @@ export function useCollaborativeDoc({
       });
     });
 
+    const emitSanitizedRemoteAst = (version) => {
+      const extracted = extractAstFromYDoc(ydoc);
+      onRemoteSyncRef.current?.(
+        {
+          title: sanitizeClientText(extracted.title) || 'Untitled Technical Spec',
+          rootBlocks: sanitizeAstNodesClient(extracted.rootBlocks),
+        },
+        version
+      );
+    };
+
     socket.on('yjs:init', (payload) => {
       if (payload?.update) {
         Y.applyUpdate(ydoc, new Uint8Array(payload.update), 'remote');
@@ -104,13 +115,13 @@ export function useCollaborativeDoc({
       setLocks(payload?.locks || {});
       setCollaborators(payload?.users || []);
       setConnectionStatus('connected');
-      onRemoteSyncRef.current?.(extractAstFromYDoc(ydoc), payload?.version);
+      emitSanitizedRemoteAst(payload?.version);
     });
 
     socket.on('yjs:update', (payload) => {
       if (!payload?.update) return;
       Y.applyUpdate(ydoc, new Uint8Array(payload.update), 'remote');
-      onRemoteSyncRef.current?.(extractAstFromYDoc(ydoc));
+      emitSanitizedRemoteAst();
     });
 
     socket.on('presence:state', (payload) => {

@@ -44,12 +44,12 @@ function createDefaultBlocks(title) {
   ];
 }
 
-export async function authorizeDocumentAccess(id, providedKey) {
+export async function authorizeDocumentAccess(id, providedKey, DocumentModel = Document) {
   if (!mongoose.Types.ObjectId.isValid(id)) {
     return { errorStatus: 400, errorMessage: 'Invalid document ID' };
   }
 
-  const document = await Document.findById(id).select('+accessKeyHash +accessSalt');
+  const document = await DocumentModel.findById(id).select('+accessKeyHash +accessSalt');
   if (!document) {
     return { errorStatus: 404, errorMessage: 'Document not found' };
   }
@@ -260,7 +260,11 @@ export async function deleteDocument(req, res) {
     });
   }
 
+  const deletedVisibility = result.document.visibility;
   await Document.findByIdAndDelete(result.document._id);
+  if (deletedVisibility === 'private') {
+    applyPrivateResponseHeaders(res);
+  }
   res.json({ message: 'Document deleted', _id: result.document._id });
 }
 
@@ -282,14 +286,14 @@ export async function exportDocument(req, res) {
   const format = typeof req.query?.format === 'string' ? req.query.format : 'html';
   const exported = exportDocumentAst(redactSensitiveFields(result.document.toJSON()), format);
 
-  if (result.document.visibility === 'private') {
-    applyPrivateResponseHeaders(res);
-  }
   res.setHeader('Content-Type', exported.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
   res.setHeader('Cache-Control', 'no-store');
+  if (result.document.visibility === 'private') {
+    applyPrivateResponseHeaders(res);
+  }
   if (exported.format === 'html') {
     res.setHeader(
       'Content-Security-Policy',

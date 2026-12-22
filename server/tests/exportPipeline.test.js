@@ -319,6 +319,18 @@ test('astToPdfBuffer writes sanitized /Info metadata, accurate /Info xref offset
   assert.equal(pdfText.includes('sensitive-hash-must-not-leak'), false);
 });
 
+test('astToHtmlDocument emits noindex robots meta only for private documents', () => {
+  const privateDoc = createSampleDocument();
+  privateDoc.visibility = 'private';
+  const privateHtml = astToHtmlDocument(privateDoc);
+  assert.match(privateHtml, /<meta name="robots" content="noindex, nofollow" \/>/);
+
+  const workspaceDoc = createSampleDocument();
+  workspaceDoc.visibility = 'workspace';
+  const workspaceHtml = astToHtmlDocument(workspaceDoc);
+  assert.equal(workspaceHtml.includes('noindex, nofollow'), false);
+});
+
 test('HTML and PDF exporters keep code captions attached across page breaks and omit empty container leads', () => {
   const calloutId = uuidv4();
   const quoteId = uuidv4();
