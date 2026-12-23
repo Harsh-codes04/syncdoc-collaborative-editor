@@ -16,7 +16,7 @@ import {
   CONTAINER_TYPES,
   QUICK_ADD_OPTIONS,
 } from '../types/ast.js';
-import { shouldMoveAcrossAstNode } from '../types/cursorBounds.js';
+import { getAstNavigationIntent } from '../types/cursorBounds.js';
 
 const HEADING_STYLES = {
   1: 'text-2xl sm:text-3xl font-bold tracking-tight text-slate-900',
@@ -64,6 +64,7 @@ function BlockRenderer({
 }) {
   const textareaRef = useRef(null);
   const lastLocalContentRef = useRef(node.content);
+  const isVerticalKeyNavRef = useRef(false);
   const copyTimerRef = useRef(null);
   const [copied, setCopied] = useState(false);
 
@@ -141,27 +142,37 @@ function BlockRenderer({
     }
   }
 
-  function emitSelectionFromElement(el) {
+  function emitSelectionFromElement(el, preservePreferredColumn = false) {
     if (!el || !onSelectionChange) return;
     onSelectionChange(
       node.blockId,
       el.selectionStart ?? 0,
       el.selectionEnd ?? 0,
-      el.selectionDirection || 'none'
+      el.selectionDirection || 'none',
+      { preservePreferredColumn }
     );
   }
 
   function handleFieldFocus(e) {
     onFocusBlock?.(node.blockId);
-    emitSelectionFromElement(e.currentTarget);
+    emitSelectionFromElement(e.currentTarget, isVerticalKeyNavRef.current);
   }
 
   function handleFieldBlur() {
+    isVerticalKeyNavRef.current = false;
     onBlurBlock?.(node.blockId);
   }
 
   function handleTextareaKeyDown(e) {
-    const direction = shouldMoveAcrossAstNode(
+    const isPlainVerticalKey =
+      (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+      !e.ctrlKey &&
+      !e.metaKey &&
+      !e.altKey &&
+      !e.shiftKey;
+    isVerticalKeyNavRef.current = isPlainVerticalKey;
+
+    const intent = getAstNavigationIntent(
       e.currentTarget.value,
       e.currentTarget.selectionStart ?? 0,
       e.currentTarget.selectionEnd ?? 0,
@@ -173,8 +184,8 @@ function BlockRenderer({
         shiftKey: e.shiftKey,
       }
     );
-    if (direction) {
-      onNavigateAcrossBlocks?.(node.blockId, direction, e);
+    if (intent) {
+      onNavigateAcrossBlocks?.(node.blockId, intent, e);
     }
   }
 
@@ -186,11 +197,33 @@ function BlockRenderer({
       'aria-label': ariaLabel,
       onFocus: handleFieldFocus,
       onBlur: handleFieldBlur,
-      onSelect: (e) => emitSelectionFromElement(e.currentTarget),
-      onKeyUp: (e) => emitSelectionFromElement(e.currentTarget),
-      onMouseUp: (e) => emitSelectionFromElement(e.currentTarget),
+      onPointerDown: () => {
+        isVerticalKeyNavRef.current = false;
+      },
+      onSelect: (e) =>
+        emitSelectionFromElement(e.currentTarget, isVerticalKeyNavRef.current),
+      onKeyUp: (e) => {
+        const isPlainVerticalKey =
+          (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
+          !e.ctrlKey &&
+          !e.metaKey &&
+          !e.altKey &&
+          !e.shiftKey;
+        emitSelectionFromElement(
+          e.currentTarget,
+          isPlainVerticalKey || isVerticalKeyNavRef.current
+        );
+        if (!isPlainVerticalKey) {
+          isVerticalKeyNavRef.current = false;
+        }
+      },
+      onMouseUp: (e) => {
+        isVerticalKeyNavRef.current = false;
+        emitSelectionFromElement(e.currentTarget, false);
+      },
       onKeyDown: handleTextareaKeyDown,
       onChange: (e) => {
+        isVerticalKeyNavRef.current = false;
         const el = e.currentTarget;
         lastLocalContentRef.current = el.value;
         onUpdate(

@@ -5,12 +5,14 @@ import {
   clampSelectionBounds,
   computeGlobalSelectionBounds,
   computeLineAndColumn,
+  computeVerticalMoveOffset,
   createNodeSelectionState,
   findAstNodeLocation,
   flattenAstNodes,
   formatAstPathLabel,
   getAdjacentAstNodeTarget,
   getAstBoundaryNodeTarget,
+  getAstNavigationIntent,
   getPostDeleteFocusTarget,
   reconcileSelectionAfterAstChange,
   remapOffsetForTextDiff,
@@ -250,4 +252,79 @@ test('resolveEditableNodeTarget and getPostDeleteFocusTarget preserve keyboard f
   // Deleting item2 moves focus to item1 end; deleting the sole remaining node returns null.
   assert.equal(getPostDeleteFocusTarget(tree, item2.blockId).blockId, item1.blockId);
   assert.equal(getPostDeleteFocusTarget([h1], h1.blockId), null);
+});
+
+test('computeVerticalMoveOffset and getAstNavigationIntent support column-aware vertical AST navigation', () => {
+  // Single-line and multi-line target offsets clamp cleanly to the target line length.
+  assert.equal(computeVerticalMoveOffset('Alpha\nBeta Gamma', 'first', 3), 2);
+  assert.equal(computeVerticalMoveOffset('Alpha\nBeta Gamma', 'first', 99), 5);
+  assert.equal(computeVerticalMoveOffset('Alpha\nBeta Gamma', 'last', 5), 10);
+  assert.equal(computeVerticalMoveOffset('Alpha\nBeta Gamma', 'last', 99), 16);
+  assert.equal(computeVerticalMoveOffset('', 'last', 10), 0);
+
+  // Intent distinguishes vertical column transitions from horizontal and boundary jumps.
+  assert.deepEqual(getAstNavigationIntent('Line one\nLine two', 4, 4, 'ArrowUp'), {
+    direction: 'prev',
+    axis: 'vertical',
+    column: 5,
+  });
+  assert.deepEqual(getAstNavigationIntent('Line one\nLine two', 13, 13, 'ArrowDown'), {
+    direction: 'next',
+    axis: 'vertical',
+    column: 5,
+  });
+  assert.deepEqual(getAstNavigationIntent('Line one', 0, 0, 'ArrowLeft'), {
+    direction: 'prev',
+    axis: 'horizontal',
+    column: null,
+  });
+  assert.deepEqual(getAstNavigationIntent('Line one', 8, 8, 'ArrowRight'), {
+    direction: 'next',
+    axis: 'horizontal',
+    column: null,
+  });
+  assert.deepEqual(getAstNavigationIntent('Line one', 3, 5, 'Home', { ctrlKey: true }), {
+    direction: 'first',
+    axis: 'boundary',
+    column: 1,
+  });
+
+  // Sticky column navigation preserves column across a short/empty intermediate AST block.
+  const { tree, h1, callout, nestedPara, item1 } = buildSampleTree();
+  // nestedPara is 'Line one\nLine two'. Moving down at col 7 lands on item1 ('First item') at offset 6.
+  const downToItem1 = getAdjacentAstNodeTarget(tree, nestedPara.blockId, 'next', {
+    axis: 'vertical',
+    preferredColumn: 7,
+  });
+  assert.deepEqual(downToItem1, {
+    blockId: item1.blockId,
+    offset: 6,
+    pathIndices: [2, 0],
+    depth: 1,
+  });
+
+  // Moving up from nestedPara at col 8 lands on callout ('Security Note') at offset 7.
+  const upToCallout = getAdjacentAstNodeTarget(tree, nestedPara.blockId, 'prev', {
+    axis: 'vertical',
+    preferredColumn: 8,
+  });
+  assert.equal(upToCallout.blockId, callout.blockId);
+  assert.equal(upToCallout.offset, 7);
+
+  // Moving up from callout with sticky col 12 through a short block lands at col 12 in h1 ('Architecture Spec').
+  callout.content = 'Hi';
+  const upPastShort = getAdjacentAstNodeTarget(tree, nestedPara.blockId, 'prev', {
+    axis: 'vertical',
+    preferredColumn: 12,
+  });
+  assert.equal(upPastShort.blockId, callout.blockId);
+  assert.equal(upPastShort.offset, 2);
+
+  const upToH1 = getAdjacentAstNodeTarget(tree, callout.blockId, 'prev', {
+    axis: 'vertical',
+    preferredColumn: 12,
+  });
+  assert.equal(upToH1.blockId, h1.blockId);
+  assert.equal(upToH1.offset, 11);
+  assert.equal(h1.content[upToH1.offset], 'e');
 });

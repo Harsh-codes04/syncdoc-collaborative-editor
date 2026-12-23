@@ -129,6 +129,8 @@ export default function EditorPage() {
   const newlyCreatedIdRef = useRef(null);
   const rootBlocksRef = useRef(rootBlocks);
   const activeSelectionRef = useRef(activeSelection);
+  const preferredColumnRef = useRef(null);
+  const preservingPreferredColumnRef = useRef(false);
   const blockInputRefs = useRef(new Map());
   const exportContainerRef = useRef(null);
   const exportTriggerRef = useRef(null);
@@ -312,7 +314,7 @@ export default function EditorPage() {
   }, []);
 
   const handleSelectionChange = useCallback(
-    (blockId, start, end, direction = 'none') => {
+    (blockId, start, end, direction = 'none', options = {}) => {
       const nextSelection = createNodeSelectionState(
         rootBlocksRef.current,
         blockId,
@@ -320,6 +322,20 @@ export default function EditorPage() {
         end,
         direction
       );
+      const prevSel = activeSelectionRef.current;
+      const isSamePosition =
+        prevSel &&
+        nextSelection &&
+        prevSel.blockId === nextSelection.blockId &&
+        prevSel.start === nextSelection.start &&
+        prevSel.end === nextSelection.end;
+      if (
+        !options.preservePreferredColumn &&
+        !preservingPreferredColumnRef.current &&
+        !isSamePosition
+      ) {
+        preferredColumnRef.current = null;
+      }
       setActiveSelection(nextSelection);
       syncPresenceSelection(nextSelection);
     },
@@ -327,31 +343,69 @@ export default function EditorPage() {
   );
 
   const focusBlockAtOffset = useCallback(
-    (blockId, start = 0, end = start, direction = 'none') => {
+    (blockId, start = 0, end = start, direction = 'none', options = {}) => {
       const targetEl = blockInputRefs.current.get(blockId);
       if (!targetEl) return false;
-      targetEl.focus();
-      const maxLen = targetEl.value?.length ?? 0;
-      const safeStart = Math.max(0, Math.min(maxLen, start));
-      const safeEnd = Math.max(0, Math.min(maxLen, end));
-      targetEl.setSelectionRange(safeStart, safeEnd, direction);
-      if (typeof targetEl.scrollIntoView === 'function') {
-        targetEl.scrollIntoView({ block: 'nearest' });
+      const preservePreferredColumn = Boolean(options.preservePreferredColumn);
+      preservingPreferredColumnRef.current = preservePreferredColumn;
+      try {
+        targetEl.focus();
+        const maxLen = targetEl.value?.length ?? 0;
+        const safeStart = Math.max(0, Math.min(maxLen, start));
+        const safeEnd = Math.max(0, Math.min(maxLen, end));
+        targetEl.setSelectionRange(safeStart, safeEnd, direction);
+        if (typeof targetEl.scrollIntoView === 'function') {
+          targetEl.scrollIntoView({ block: 'nearest' });
+        }
+        handleSelectionChange(blockId, safeStart, safeEnd, direction, {
+          preservePreferredColumn,
+        });
+      } finally {
+        preservingPreferredColumnRef.current = false;
       }
-      handleSelectionChange(blockId, safeStart, safeEnd, direction);
       return true;
     },
     [handleSelectionChange]
   );
 
   const handleNavigateAcrossBlocks = useCallback(
-    (blockId, direction, event) => {
-      const target =
-        direction === 'first' || direction === 'last'
-          ? getAstBoundaryNodeTarget(rootBlocksRef.current, direction)
-          : getAdjacentAstNodeTarget(rootBlocksRef.current, blockId, direction);
+    (blockId, directionOrIntent, event) => {
+      const intent =
+        typeof directionOrIntent === 'string'
+          ? { direction: directionOrIntent, axis: 'horizontal', column: null }
+          : directionOrIntent;
+      if (!intent?.direction) return;
+
+      const isVertical = intent.axis === 'vertical';
+      let target = null;
+      if (intent.direction === 'first' || intent.direction === 'last') {
+        preferredColumnRef.current = null;
+        target = getAstBoundaryNodeTarget(rootBlocksRef.current, intent.direction);
+      } else if (isVertical) {
+        const targetCol =
+          preferredColumnRef.current ?? intent.column ?? 1;
+        preferredColumnRef.current = targetCol;
+        target = getAdjacentAstNodeTarget(
+          rootBlocksRef.current,
+          blockId,
+          intent.direction,
+          { axis: 'vertical', preferredColumn: targetCol }
+        );
+      } else {
+        preferredColumnRef.current = null;
+        target = getAdjacentAstNodeTarget(
+          rootBlocksRef.current,
+          blockId,
+          intent.direction
+        );
+      }
+
       if (!target) return;
-      if (focusBlockAtOffset(target.blockId, target.offset, target.offset)) {
+      if (
+        focusBlockAtOffset(target.blockId, target.offset, target.offset, 'none', {
+          preservePreferredColumn: isVertical,
+        })
+      ) {
         event?.preventDefault();
       }
     },
@@ -365,6 +419,7 @@ export default function EditorPage() {
       rootBlocksRef.current = nextBlocks;
       setRootBlocks(nextBlocks);
       if (selStart !== undefined) {
+        preferredColumnRef.current = null;
         const nextSelection = createNodeSelectionState(
           nextBlocks,
           blockId,

@@ -221,7 +221,35 @@ export function reconcileSelectionAfterAstChange(
   );
 }
 
-export function shouldMoveAcrossAstNode(
+/**
+ * Computes the target character offset within `content` when entering the
+ * first or last line vertically from an adjacent AST node at `targetColumn`.
+ */
+export function computeVerticalMoveOffset(
+  content = '',
+  edge = 'first',
+  targetColumn = 1
+) {
+  const text = String(content ?? '');
+  const colNum = Number(targetColumn);
+  const safeCol = Number.isFinite(colNum) ? Math.max(1, Math.trunc(colNum)) : 1;
+  const lines = text.split('\n');
+
+  if (edge === 'last') {
+    const lastLine = lines[lines.length - 1] ?? '';
+    const lastLineStart = text.length - lastLine.length;
+    return lastLineStart + Math.min(lastLine.length, safeCol - 1);
+  }
+
+  const firstLine = lines[0] ?? '';
+  return Math.min(firstLine.length, safeCol - 1);
+}
+
+/**
+ * Classifies keyboard navigation across AST nodes, distinguishing vertical
+ * ArrowUp/ArrowDown transitions (which preserve column) from horizontal/boundary jumps.
+ */
+export function getAstNavigationIntent(
   content = '',
   start = 0,
   end = 0,
@@ -230,8 +258,12 @@ export function shouldMoveAcrossAstNode(
 ) {
   const { ctrlKey = false, metaKey = false, altKey = false, shiftKey = false } = modifiers || {};
   if ((ctrlKey || metaKey) && !altKey && !shiftKey) {
-    if (key === 'Home') return 'first';
-    if (key === 'End') return 'last';
+    if (key === 'Home') {
+      return { direction: 'first', axis: 'boundary', column: 1 };
+    }
+    if (key === 'End') {
+      return { direction: 'last', axis: 'boundary', column: null };
+    }
     return null;
   }
 
@@ -241,29 +273,58 @@ export function shouldMoveAcrossAstNode(
   const offset = normalizeOffset(start, text.length);
 
   if (key === 'ArrowLeft' && offset === 0) {
-    return 'prev';
+    return { direction: 'prev', axis: 'horizontal', column: null };
   }
   if (key === 'ArrowRight' && offset === text.length) {
-    return 'next';
+    return { direction: 'next', axis: 'horizontal', column: null };
   }
   if (key === 'ArrowUp' && !text.slice(0, offset).includes('\n')) {
-    return 'prev';
+    return {
+      direction: 'prev',
+      axis: 'vertical',
+      column: computeLineAndColumn(text, offset).column,
+    };
   }
   if (key === 'ArrowDown' && !text.slice(offset).includes('\n')) {
-    return 'next';
+    return {
+      direction: 'next',
+      axis: 'vertical',
+      column: computeLineAndColumn(text, offset).column,
+    };
   }
   return null;
+}
+
+export function shouldMoveAcrossAstNode(
+  content = '',
+  start = 0,
+  end = 0,
+  key = '',
+  modifiers = {}
+) {
+  return getAstNavigationIntent(content, start, end, key, modifiers)?.direction ?? null;
 }
 
 export function getAdjacentAstNodeTarget(
   rootBlocks = [],
   currentBlockId,
   direction,
-  isEditable = defaultIsEditableNode
+  optionsOrIsEditable = defaultIsEditableNode
 ) {
   if (!currentBlockId || (direction !== 'prev' && direction !== 'next')) {
     return null;
   }
+
+  const isOptionObj =
+    optionsOrIsEditable && typeof optionsOrIsEditable === 'object';
+  const isEditable =
+    typeof optionsOrIsEditable === 'function'
+      ? optionsOrIsEditable
+      : typeof optionsOrIsEditable?.isEditable === 'function'
+        ? optionsOrIsEditable.isEditable
+        : defaultIsEditableNode;
+  const axis = isOptionObj ? optionsOrIsEditable.axis : 'horizontal';
+  const preferredColumn = isOptionObj ? optionsOrIsEditable.preferredColumn : null;
 
   const editableNodes = flattenAstNodes(rootBlocks).filter((entry) =>
     isEditable(entry.node)
@@ -280,7 +341,18 @@ export function getAdjacentAstNodeTarget(
 
   const targetEntry = editableNodes[targetIndex];
   const targetContent = String(targetEntry.node.content ?? '');
-  return toNodeTarget(targetEntry, direction === 'prev' ? targetContent.length : 0);
+  const targetOffset =
+    axis === 'vertical' && Number.isFinite(Number(preferredColumn))
+      ? computeVerticalMoveOffset(
+          targetContent,
+          direction === 'prev' ? 'last' : 'first',
+          preferredColumn
+        )
+      : direction === 'prev'
+        ? targetContent.length
+        : 0;
+
+  return toNodeTarget(targetEntry, targetOffset);
 }
 
 /**
