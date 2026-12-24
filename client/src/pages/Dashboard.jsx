@@ -1,17 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  Clock,
+  ArrowUpRight,
   Eye,
   EyeOff,
-  FileCode2,
-  GitBranch,
   KeyRound,
-  Layers,
   Lock,
   Plus,
   Search,
-  ShieldCheck,
   Trash2,
 } from 'lucide-react';
 import {
@@ -29,6 +25,11 @@ function formatTimestamp(isoString) {
     hour: 'numeric',
     minute: '2-digit',
   }).format(new Date(isoString));
+}
+
+function formatRevision(version) {
+  const num = Number(version) || 1;
+  return `v${String(num).padStart(2, '0')}`;
 }
 
 export default function Dashboard() {
@@ -60,7 +61,7 @@ export default function Dashboard() {
     if (typeof document === 'undefined') return undefined;
     document.title = 'Technical Specifications | SyncDoc';
     return () => {
-      document.title = 'SyncDoc — Collaborative AST Document Engine';
+      document.title = 'SyncDoc — Technical Specifications';
     };
   }, []);
 
@@ -213,82 +214,89 @@ export default function Dashboard() {
   );
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-paper text-ink">
       <a href="#dashboard-main" className="visually-hidden skip-link">
         Skip to technical specifications
       </a>
-      <header className="border-b border-slate-200 bg-white">
-        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-6 py-4">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white shadow-xs">
-              <GitBranch className="h-5 w-5" aria-hidden="true" />
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <span className="text-base font-semibold tracking-tight text-slate-900">
-                  SyncDoc
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-700 border border-emerald-200">
-                  <ShieldCheck className="h-3 w-3" aria-hidden="true" />
-                  <span>CRDT + XSS Guard</span>
-                </span>
-              </div>
-              <p className="text-xs text-slate-500">
-                AST-Backed Collaborative Document Engine
-              </p>
-            </div>
+
+      <header className="border-b border-rule bg-sheet">
+        <div className="mx-auto flex max-w-5xl flex-wrap items-center justify-between gap-4 px-5 py-4 sm:px-8">
+          <div className="flex items-baseline gap-3">
+            <Link
+              to="/"
+              className="group inline-flex items-center gap-2.5 text-ink"
+            >
+              <span
+                aria-hidden="true"
+                className="font-editorial inline-flex min-w-8 items-center justify-center rounded-[2px] border border-ink bg-ink px-1.5 py-0.5 text-lg font-medium leading-none text-sheet"
+              >
+                &sect;
+              </span>
+              <span className="font-editorial text-[1.4rem] font-semibold leading-none tracking-[-0.02em]">
+                SyncDoc
+              </span>
+            </Link>
+            <span className="hidden font-technical text-[0.6875rem] uppercase tracking-[0.12em] text-ink-muted sm:inline">
+              Spec Index
+            </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <nav aria-label="Workspace actions" className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={openUnlockModal}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-rule px-3 py-1.5 text-[0.8125rem] font-medium text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink transition-colors"
             >
-              <KeyRound className="h-4 w-4 text-slate-500" aria-hidden="true" />
-              <span>Unlock Hidden Spec</span>
+              <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Unlock</span>
             </button>
 
             <button
               type="button"
               onClick={openPrivateModal}
               disabled={creating}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-2 text-sm font-medium text-indigo-700 hover:bg-indigo-100 disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-rule-strong bg-sheet px-3 py-1.5 text-[0.8125rem] font-medium text-ink hover:bg-stone disabled:opacity-55 transition-colors"
             >
-              <Lock className="h-4 w-4" aria-hidden="true" />
-              <span>New Private Spec</span>
+              <Lock className="h-3.5 w-3.5 text-pine" aria-hidden="true" />
+              <span>Private Spec</span>
             </button>
 
             <button
               type="button"
               onClick={handleCreateSpec}
               disabled={creating}
-              className="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-pine bg-pine px-3.5 py-1.5 text-[0.8125rem] font-medium text-sheet hover:border-pine-hover hover:bg-pine-hover disabled:opacity-60 transition-colors"
             >
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>{creating ? 'Creating...' : 'New Technical Spec'}</span>
+              <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>{creating ? 'Creating...' : 'New Spec'}</span>
             </button>
-          </div>
+          </nav>
         </div>
       </header>
 
-      <main id="dashboard-main" tabIndex={-1} className="mx-auto max-w-5xl px-6 py-8">
-        <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+      <main id="dashboard-main" tabIndex={-1} className="mx-auto max-w-5xl px-5 py-10 sm:px-8 sm:py-12">
+        <div className="mb-8 flex flex-col gap-5 border-b border-rule pb-6 md:flex-row md:items-end md:justify-between">
+          <div className="max-w-xl">
+            <p className="font-technical mb-2 text-[0.6875rem] uppercase tracking-[0.12em] text-ink-muted">
+              Workspace Archive &middot; {documents.length} {documents.length === 1 ? 'document' : 'documents'}
+            </p>
+            <h1
+              className="font-editorial font-medium tracking-[-0.025em] text-ink"
+              style={{ fontSize: 'clamp(1.85rem, 1.45rem + 1.4vw, 2.5rem)', lineHeight: 1.12 }}
+            >
               Technical Specifications
             </h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Workspace specs are listed below. Private specs remain hidden until unlocked by ID and access key.
+            <p className="mt-2.5 text-[0.9375rem] leading-[1.55] text-ink-soft">
+              Shared engineering drafts and architecture notes. Private specs stay off this index and require their document ID and access key.
             </p>
           </div>
 
-          <search className="relative w-full sm:w-72">
+          <search className="relative w-full md:w-72">
             <label htmlFor="doc-search" className="visually-hidden">
               Filter documents by title
             </label>
             <Search
-              className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400"
+              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
               aria-hidden="true"
             />
             <input
@@ -296,8 +304,8 @@ export default function Dashboard() {
               type="search"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Filter specs..."
-              className="w-full rounded-lg border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-800 placeholder:text-slate-400"
+              placeholder="Filter by title..."
+              className="w-full rounded-[3px] border border-rule-strong bg-sheet py-2 pl-9 pr-3 text-[0.875rem] text-ink placeholder:text-ink-placeholder"
             />
           </search>
         </div>
@@ -305,109 +313,142 @@ export default function Dashboard() {
         {error && (
           <div
             role="alert"
-            className="mb-6 rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+            className="mb-6 rounded-[3px] border border-oxblood-line bg-oxblood-wash px-4 py-3 text-[0.875rem] text-oxblood"
           >
             {error}
           </div>
         )}
 
         {!loading && searchQuery.trim() !== '' && (
-          <p aria-live="polite" className="mb-3 text-xs font-medium text-slate-500">
+          <p aria-live="polite" className="font-technical mb-3 text-[0.75rem] text-ink-muted">
             Showing {filteredDocuments.length} of {documents.length}{' '}
             {documents.length === 1 ? 'spec' : 'specs'}
           </p>
         )}
 
         {loading ? (
-          <div className="space-y-3" aria-busy="true" aria-label="Loading documents">
+          <div
+            className="spec-sheet divide-y divide-rule rounded-[3px]"
+            aria-busy="true"
+            aria-label="Loading documents"
+          >
             {[1, 2, 3].map((item) => (
-              <div
-                key={item}
-                className="h-20 animate-pulse rounded-xl border border-slate-200 bg-white"
-              />
+              <div key={item} className="flex items-center justify-between gap-4 px-5 py-5">
+                <div className="space-y-2 flex-1">
+                  <div className="h-4 w-2/5 animate-pulse rounded-[2px] bg-stone" />
+                  <div className="h-3 w-1/4 animate-pulse rounded-[2px] bg-stone" />
+                </div>
+                <div className="h-7 w-16 animate-pulse rounded-[2px] bg-stone" />
+              </div>
             ))}
           </div>
         ) : filteredDocuments.length === 0 ? (
-          <div className="rounded-2xl border border-dashed border-slate-300 bg-white px-6 py-14 text-center">
-            <FileCode2
-              className="mx-auto h-10 w-10 text-slate-400"
-              aria-hidden="true"
-            />
-            <h2 className="mt-3 text-base font-semibold text-slate-900">
+          <div className="rounded-[3px] border border-dashed border-rule-strong bg-sheet/70 px-6 py-16 text-center">
+            <p className="font-editorial text-[1.35rem] font-medium text-ink">
               {documents.length === 0
-                ? 'No workspace specs yet'
-                : 'No matching documents'}
-            </h2>
-            <p className="mt-1 text-sm text-slate-500">
+                ? 'No workspace specs on file yet'
+                : 'No specifications match that filter'}
+            </p>
+            <p className="mx-auto mt-2 max-w-md text-[0.875rem] leading-[1.6] text-ink-soft">
               {documents.length === 0
-                ? 'Create a shared workspace spec or an encrypted-access private spec.'
-                : 'Try adjusting your search query.'}
+                ? 'Start a shared specification draft, or create a private spec protected by a scrypt-hashed access key.'
+                : 'Clear the filter or try a different keyword.'}
             </p>
             {documents.length === 0 ? (
               <button
                 type="button"
                 onClick={handleCreateSpec}
                 disabled={creating}
-                className="mt-5 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 transition-colors"
+                className="mt-6 inline-flex items-center gap-1.5 rounded-[3px] border border-pine bg-pine px-4 py-2 text-[0.875rem] font-medium text-sheet hover:border-pine-hover hover:bg-pine-hover disabled:opacity-60 transition-colors"
               >
                 <Plus className="h-4 w-4" aria-hidden="true" />
-                <span>New Technical Spec</span>
+                <span>Create First Spec</span>
               </button>
             ) : (
               <button
                 type="button"
                 onClick={() => setSearchQuery('')}
-                className="mt-5 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 transition-colors"
+                className="mt-6 inline-flex items-center gap-1.5 rounded-[3px] border border-rule-strong bg-sheet px-4 py-2 text-[0.875rem] font-medium text-ink hover:bg-stone transition-colors"
               >
-                <span>Clear filter</span>
+                <span>Clear Filter</span>
               </button>
             )}
           </div>
         ) : (
-          <ul className="space-y-3">
-            {filteredDocuments.map((doc) => (
-              <li
-                key={doc._id}
-                className="flex items-center justify-between gap-4 rounded-xl border border-slate-200 bg-white px-5 py-4 shadow-2xs hover:border-indigo-300 transition-colors"
-              >
-                <Link
-                  to={`/documents/${doc._id}`}
-                  className="min-w-0 flex-1 group"
-                >
-                  <div className="flex items-center gap-2.5">
-                    <h2 className="truncate text-base font-semibold text-slate-900 group-hover:text-indigo-700 transition-colors">
-                      {doc.title}
-                    </h2>
-                    <span className="shrink-0 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-600">
-                      v{doc.version || 1}
-                    </span>
-                  </div>
-                  <div className="mt-1.5 flex flex-wrap items-center gap-4 text-xs text-slate-500">
-                    <span className="inline-flex items-center gap-1">
-                      <Layers className="h-3.5 w-3.5" aria-hidden="true" />
-                      {doc.blockCount} {doc.blockCount === 1 ? 'block' : 'blocks'}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                      Updated {formatTimestamp(doc.updatedAt)}
-                    </span>
-                  </div>
-                </Link>
+          <section aria-label="Workspace specifications" className="spec-sheet rounded-[3px]">
+            <div
+              aria-hidden="true"
+              className="hidden grid-cols-[4.5rem_1fr_6.5rem_9.5rem_4.5rem] items-center gap-4 border-b border-rule bg-stone/70 px-5 py-2.5 font-technical text-[0.6875rem] uppercase tracking-[0.1em] text-ink-muted sm:grid"
+            >
+              <span>Rev</span>
+              <span>Title</span>
+              <span className="text-right">Blocks</span>
+              <span className="text-right">Updated</span>
+              <span className="sr-only">Actions</span>
+            </div>
 
-                <button
-                  type="button"
-                  onClick={() => openDeleteConfirm(doc)}
-                  disabled={deletingId === doc._id}
-                  aria-label={`Delete ${doc.title}`}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:border-rose-200 hover:bg-rose-50 hover:text-rose-700 disabled:opacity-50 transition-colors"
+            <ul className="divide-y divide-rule">
+              {filteredDocuments.map((doc) => (
+                <li
+                  key={doc._id}
+                  className="group grid grid-cols-[1fr_auto] items-center gap-3 px-4 py-4 hover:bg-stone/50 transition-colors sm:grid-cols-[4.5rem_1fr_6.5rem_9.5rem_4.5rem] sm:gap-4 sm:px-5"
                 >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                  <span>Delete</span>
-                </button>
-              </li>
-            ))}
-          </ul>
+                  <span className="hidden font-technical text-[0.75rem] font-medium text-pine sm:block">
+                    {formatRevision(doc.version)}
+                  </span>
+
+                  <Link
+                    to={`/documents/${doc._id}`}
+                    className="min-w-0 group/link focus-visible:rounded-[2px]"
+                  >
+                    <div className="flex items-center gap-2">
+                      <h2 className="font-editorial truncate text-[1.125rem] font-medium leading-[1.3] text-ink group-hover/link:text-pine transition-colors">
+                        {doc.title}
+                      </h2>
+                      <ArrowUpRight
+                        className="h-3.5 w-3.5 shrink-0 text-ink-muted opacity-0 group-hover/link:opacity-100 group-hover/link:text-pine transition-opacity"
+                        aria-hidden="true"
+                      />
+                    </div>
+                    <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 font-technical text-[0.75rem] text-ink-muted sm:hidden">
+                      <span className="text-pine">{formatRevision(doc.version)}</span>
+                      <span>
+                        {doc.blockCount} {doc.blockCount === 1 ? 'block' : 'blocks'}
+                      </span>
+                      <span>{formatTimestamp(doc.updatedAt)}</span>
+                    </div>
+                  </Link>
+
+                  <span className="hidden text-right font-technical text-[0.75rem] text-ink-soft sm:block">
+                    {doc.blockCount}
+                  </span>
+
+                  <span className="hidden text-right font-technical text-[0.75rem] text-ink-muted sm:block">
+                    {formatTimestamp(doc.updatedAt)}
+                  </span>
+
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={() => openDeleteConfirm(doc)}
+                      disabled={deletingId === doc._id}
+                      aria-label={`Delete ${doc.title}`}
+                      className="inline-flex items-center gap-1 rounded-[3px] border border-transparent px-2 py-1.5 text-[0.75rem] font-medium text-ink-muted hover:border-oxblood-line hover:bg-oxblood-wash hover:text-oxblood disabled:opacity-50 transition-colors"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span className="sr-only sm:not-sr-only">Delete</span>
+                    </button>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          </section>
         )}
+
+        <footer className="mt-8 flex flex-wrap items-center justify-between gap-2 border-t border-rule pt-4 font-technical text-[0.6875rem] text-ink-muted">
+          <span>SyncDoc &middot; Collaborative AST Document Engine</span>
+          <span>HTML &middot; PDF &middot; Markdown export inside any spec</span>
+        </footer>
       </main>
 
       <dialog
@@ -417,23 +458,28 @@ export default function Dashboard() {
           e.preventDefault();
           closePrivateModal();
         }}
-        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+        className="doc-dialog m-auto w-[calc(100%-2rem)] max-w-md rounded-[4px] border border-rule-strong bg-sheet p-6"
       >
-        <h1
-          id="private-dialog-title"
-          className="text-lg font-semibold text-slate-900"
-        >
-          Create Hidden Private Spec
-        </h1>
-        <p className="mt-1.5 text-sm text-slate-600">
-          Hidden specs are excluded from public listings and require your access key for REST &amp; WebSocket sync.
+        <div className="border-b border-rule pb-3">
+          <p className="font-technical text-[0.6875rem] uppercase tracking-[0.1em] text-pine">
+            Restricted Draft
+          </p>
+          <h1
+            id="private-dialog-title"
+            className="font-editorial mt-1 text-[1.45rem] font-medium leading-[1.2] text-ink"
+          >
+            New Private Spec
+          </h1>
+        </div>
+        <p className="mt-3 text-[0.875rem] leading-[1.55] text-ink-soft">
+          Excluded from the public workspace index. Your access key is required for REST requests, exports, and live sync.
         </p>
 
         <form onSubmit={handleCreatePrivateSpec} className="mt-5 space-y-4">
           <div>
             <label
               htmlFor="private-doc-title"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="mb-1.5 block text-[0.8125rem] font-medium text-ink"
             >
               Spec Title
             </label>
@@ -444,15 +490,15 @@ export default function Dashboard() {
               value={privateTitle}
               onChange={(e) => setPrivateTitle(e.target.value)}
               placeholder="Confidential Architecture Spec"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              className="w-full rounded-[3px] border border-rule-strong bg-paper/45 px-3 py-2 text-[0.875rem] text-ink placeholder:text-ink-placeholder"
             />
           </div>
 
           <div>
-            <div className="flex items-center justify-between mb-1">
+            <div className="mb-1.5 flex items-center justify-between">
               <label
                 htmlFor="private-doc-key"
-                className="block text-xs font-medium text-slate-700"
+                className="block text-[0.8125rem] font-medium text-ink"
               >
                 Access Key <span aria-hidden="true">*</span>
               </label>
@@ -462,7 +508,7 @@ export default function Dashboard() {
                 aria-label={showPrivateKey ? 'Hide access key' : 'Show access key'}
                 aria-describedby="private-key-warning"
                 onClick={() => setShowPrivateKey((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+                className="inline-flex items-center gap-1 text-[0.75rem] font-medium text-pine hover:text-pine-hover"
               >
                 {showPrivateKey ? (
                   <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -489,32 +535,32 @@ export default function Dashboard() {
               }}
               aria-describedby="private-key-help"
               placeholder="At least 6 characters"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              className="font-technical w-full rounded-[3px] border border-rule-strong bg-paper/45 px-3 py-2 text-[0.875rem] text-ink placeholder:text-ink-placeholder"
             />
-            <span id="private-key-help" className="mt-1 block text-xs text-slate-500">
-              Hashed with scrypt on the server and never stored in plaintext.
+            <span id="private-key-help" className="mt-1.5 block text-[0.75rem] text-ink-muted">
+              Hashed with scrypt on the server; never stored in plaintext.
             </span>
           </div>
 
           {privateFormError && (
-            <p role="alert" className="text-xs font-medium text-rose-600">
+            <p role="alert" className="text-[0.8125rem] font-medium text-oxblood">
               {privateFormError}
             </p>
           )}
 
-          <div className="flex justify-end gap-2.5 pt-2">
+          <div className="flex justify-end gap-2 border-t border-rule pt-4">
             <button
               type="button"
               autoFocus
               onClick={closePrivateModal}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-[3px] border border-rule px-4 py-2 text-[0.8125rem] font-medium text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={creating}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              className="rounded-[3px] border border-pine bg-pine px-4 py-2 text-[0.8125rem] font-medium text-sheet hover:border-pine-hover hover:bg-pine-hover disabled:opacity-60 transition-colors"
             >
               {creating ? 'Creating...' : 'Create Private Spec'}
             </button>
@@ -529,23 +575,28 @@ export default function Dashboard() {
           e.preventDefault();
           closeUnlockModal();
         }}
-        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+        className="doc-dialog m-auto w-[calc(100%-2rem)] max-w-md rounded-[4px] border border-rule-strong bg-sheet p-6"
       >
-        <h1
-          id="unlock-dialog-title"
-          className="text-lg font-semibold text-slate-900"
-        >
-          Unlock Hidden Spec
-        </h1>
-        <p className="mt-1.5 text-sm text-slate-600">
-          Enter the document ID and secret access key to view and collaborate.
+        <div className="border-b border-rule pb-3">
+          <p className="font-technical text-[0.6875rem] uppercase tracking-[0.1em] text-pine">
+            Key Verification
+          </p>
+          <h1
+            id="unlock-dialog-title"
+            className="font-editorial mt-1 text-[1.45rem] font-medium leading-[1.2] text-ink"
+          >
+            Unlock Hidden Spec
+          </h1>
+        </div>
+        <p className="mt-3 text-[0.875rem] leading-[1.55] text-ink-soft">
+          Enter the document identifier and secret access key to open and collaborate.
         </p>
 
         <form onSubmit={handleUnlockPrivateSpec} className="mt-5 space-y-4">
           <div>
             <label
               htmlFor="unlock-doc-id"
-              className="block text-xs font-medium text-slate-700 mb-1"
+              className="mb-1.5 block text-[0.8125rem] font-medium text-ink"
             >
               Document ID <span aria-hidden="true">*</span>
             </label>
@@ -563,15 +614,15 @@ export default function Dashboard() {
                 setUnlockError('');
               }}
               placeholder="Paste MongoDB document ID"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 font-mono text-xs text-slate-900"
+              className="font-technical w-full rounded-[3px] border border-rule-strong bg-paper/45 px-3 py-2 text-[0.8125rem] text-ink placeholder:text-ink-placeholder"
             />
           </div>
 
           <div>
-            <div className="flex items-center justify-between mb-1">
+            <div className="mb-1.5 flex items-center justify-between">
               <label
                 htmlFor="unlock-doc-key"
-                className="block text-xs font-medium text-slate-700"
+                className="block text-[0.8125rem] font-medium text-ink"
               >
                 Access Key <span aria-hidden="true">*</span>
               </label>
@@ -580,7 +631,7 @@ export default function Dashboard() {
                 aria-pressed={showUnlockKey}
                 aria-label={showUnlockKey ? 'Hide access key' : 'Show access key'}
                 onClick={() => setShowUnlockKey((prev) => !prev)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+                className="inline-flex items-center gap-1 text-[0.75rem] font-medium text-pine hover:text-pine-hover"
               >
                 {showUnlockKey ? (
                   <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -602,29 +653,29 @@ export default function Dashboard() {
                 setUnlockError('');
               }}
               placeholder="Enter access key"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+              className="font-technical w-full rounded-[3px] border border-rule-strong bg-paper/45 px-3 py-2 text-[0.875rem] text-ink placeholder:text-ink-placeholder"
             />
           </div>
 
           {unlockError && (
-            <p role="alert" className="text-xs font-medium text-rose-600">
+            <p role="alert" className="text-[0.8125rem] font-medium text-oxblood">
               {unlockError}
             </p>
           )}
 
-          <div className="flex justify-end gap-2.5 pt-2">
+          <div className="flex justify-end gap-2 border-t border-rule pt-4">
             <button
               type="button"
               autoFocus
               onClick={closeUnlockModal}
-              className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+              className="rounded-[3px] border border-rule px-4 py-2 text-[0.8125rem] font-medium text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={unlocking}
-              className="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+              className="rounded-[3px] border border-pine bg-pine px-4 py-2 text-[0.8125rem] font-medium text-sheet hover:border-pine-hover hover:bg-pine-hover disabled:opacity-60 transition-colors"
             >
               {unlocking ? 'Verifying...' : 'Unlock Spec'}
             </button>
@@ -639,27 +690,32 @@ export default function Dashboard() {
           e.preventDefault();
           closeDeleteConfirm();
         }}
-        className="m-auto w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xl"
+        className="doc-dialog m-auto w-[calc(100%-2rem)] max-w-md rounded-[4px] border border-rule-strong bg-sheet p-6"
       >
-        <h1
-          id="delete-dialog-title"
-          className="text-lg font-semibold text-slate-900"
-        >
-          Delete Technical Spec?
-        </h1>
-        <p className="mt-2 text-sm text-slate-600">
-          This will permanently remove{' '}
-          <span className="font-medium text-slate-900">
+        <div className="border-b border-rule pb-3">
+          <p className="font-technical text-[0.6875rem] uppercase tracking-[0.1em] text-oxblood">
+            Permanent Action
+          </p>
+          <h1
+            id="delete-dialog-title"
+            className="font-editorial mt-1 text-[1.45rem] font-medium leading-[1.2] text-ink"
+          >
+            Delete specification?
+          </h1>
+        </div>
+        <p className="mt-3 text-[0.875rem] leading-[1.6] text-ink-soft">
+          This permanently removes{' '}
+          <span className="font-medium text-ink">
             {pendingDelete?.title || 'this document'}
           </span>{' '}
-          and its entire AST structure from MongoDB.
+          and its full AST structure from the database.
         </p>
-        <div className="mt-6 flex justify-end gap-2.5">
+        <div className="mt-6 flex justify-end gap-2 border-t border-rule pt-4">
           <button
             type="button"
             autoFocus
             onClick={closeDeleteConfirm}
-            className="rounded-lg border border-slate-200 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
+            className="rounded-[3px] border border-rule px-4 py-2 text-[0.8125rem] font-medium text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink transition-colors"
           >
             Cancel
           </button>
@@ -667,9 +723,9 @@ export default function Dashboard() {
             type="button"
             onClick={handleConfirmDelete}
             disabled={Boolean(deletingId)}
-            className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-60"
+            className="rounded-[3px] border border-oxblood bg-oxblood px-4 py-2 text-[0.8125rem] font-medium text-sheet hover:border-oxblood-hover hover:bg-oxblood-hover disabled:opacity-60 transition-colors"
           >
-            {deletingId ? 'Deleting...' : 'Delete Document'}
+            {deletingId ? 'Deleting...' : 'Delete Spec'}
           </button>
         </div>
       </dialog>

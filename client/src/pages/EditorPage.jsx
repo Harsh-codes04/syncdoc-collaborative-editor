@@ -3,20 +3,17 @@ import { Link, useParams } from 'react-router-dom';
 import {
   AlertCircle,
   ArrowLeft,
-  CheckCircle2,
+  Check,
   ChevronDown,
   Download,
   Eye,
   EyeOff,
   GitFork,
   KeyRound,
-  Layers,
   Lock,
   Plus,
   Save,
   Users,
-  Wifi,
-  WifiOff,
 } from 'lucide-react';
 import BlockRenderer from '../components/BlockRenderer.jsx';
 import {
@@ -58,27 +55,27 @@ function AstOutlineNode({
 }) {
   const isActive = activeBlockId === node.blockId;
   return (
-    <li className="text-xs">
+    <li className="text-[0.75rem]">
       <button
         type="button"
         onClick={() => onSelectNode?.(node.blockId)}
         aria-current={isActive ? 'location' : undefined}
-        className={`w-full flex items-center justify-between gap-2 rounded px-2 py-1 text-left transition-colors ${
+        className={`flex w-full items-center justify-between gap-2 border-l-2 py-1.5 pr-2 text-left transition-colors ${
           isActive
-            ? 'bg-indigo-50 text-indigo-900 ring-1 ring-indigo-200'
-            : 'hover:bg-slate-100 text-slate-600'
+            ? 'border-l-pine bg-pine-wash/60 text-ink font-medium'
+            : 'border-l-transparent text-ink-soft hover:bg-stone/60 hover:text-ink'
         }`}
-        style={{ paddingLeft: `${depth * 14 + 8}px` }}
+        style={{ paddingLeft: `${depth * 12 + 10}px` }}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
-          <span className="rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-indigo-700">
-            {node.type}
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="font-technical shrink-0 text-[0.6875rem] uppercase text-pine">
+            {node.type === 'list-item' ? 'item' : node.type.slice(0, 4)}
           </span>
           <span className="truncate">
             {node.content?.trim() || '(empty)'}
           </span>
         </div>
-        <span className="shrink-0 font-mono text-[10px] text-slate-400">
+        <span className="font-technical shrink-0 text-[0.6875rem] text-ink-muted">
           {isActive && activeSelection
             ? activeSelection.isCollapsed
               ? `${activeSelection.line}:${activeSelection.column}`
@@ -148,7 +145,7 @@ export default function EditorPage() {
       document.title = `${cleanTitle} | SyncDoc`;
     }
     return () => {
-      document.title = 'SyncDoc — Collaborative AST Document Engine';
+      document.title = 'SyncDoc — Technical Specifications';
     };
   }, [title, requiresUnlock]);
 
@@ -619,41 +616,46 @@ export default function EditorPage() {
 
   if (requiresUnlock) {
     return (
-      <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
-        <header className="border-b border-slate-200 bg-white px-6 py-4">
-          <div className="mx-auto max-w-5xl flex items-center justify-between">
+      <div className="flex min-h-screen flex-col bg-paper text-ink">
+        <header className="border-b border-rule bg-sheet px-5 py-4 sm:px-8">
+          <div className="mx-auto flex max-w-5xl items-center justify-between gap-4">
             <Link
               to="/"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-3 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-rule px-3 py-1.5 text-[0.8125rem] font-medium text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink transition-colors"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Back to Specs</span>
+              <span>Spec Index</span>
             </Link>
-            <span className="inline-flex items-center gap-1 rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
+            <span className="font-technical inline-flex items-center gap-1.5 text-[0.6875rem] uppercase tracking-[0.1em] text-pine">
               <Lock className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Protected Document</span>
+              <span>Restricted Document</span>
             </span>
           </div>
         </header>
 
-        <main className="flex-1 flex items-center justify-center px-6 py-12">
-          <section className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-xs">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-indigo-50 text-indigo-600 mb-4">
-              <KeyRound className="h-5 w-5" aria-hidden="true" />
+        <main className="flex flex-1 items-center justify-center px-5 py-12">
+          <section className="spec-sheet w-full max-w-md rounded-[4px] border-rule-strong p-7">
+            <div className="border-b border-rule pb-4">
+              <div className="mb-3 inline-flex h-9 w-9 items-center justify-center rounded-[3px] border border-pine-line bg-pine-wash text-pine">
+                <KeyRound className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <p className="font-technical text-[0.6875rem] uppercase tracking-[0.1em] text-ink-muted">
+                Access Key Required
+              </p>
+              <h1 className="font-editorial mt-1 text-[1.55rem] font-medium leading-[1.2] text-ink">
+                Private Specification Locked
+              </h1>
             </div>
-            <h1 className="text-xl font-bold text-slate-900">
-              Private Technical Spec Locked
-            </h1>
-            <p className="mt-1.5 text-sm text-slate-600">
-              Document data is hidden until verified with its secret access key.
+            <p className="mt-3 text-[0.875rem] leading-[1.6] text-ink-soft">
+              Document contents stay hidden on the server until verified with the secret access key.
             </p>
 
             <form onSubmit={handleUnlockSubmit} className="mt-5 space-y-4">
               <div>
-                <div className="flex items-center justify-between mb-1">
+                <div className="mb-1.5 flex items-center justify-between">
                   <label
                     htmlFor="page-unlock-key"
-                    className="block text-xs font-medium text-slate-700"
+                    className="block text-[0.8125rem] font-medium text-ink"
                   >
                     Access Key
                   </label>
@@ -662,7 +664,7 @@ export default function EditorPage() {
                     aria-pressed={showUnlockKey}
                     aria-label={showUnlockKey ? 'Hide access key' : 'Show access key'}
                     onClick={() => setShowUnlockKey((prev) => !prev)}
-                    className="inline-flex items-center gap-1 text-xs font-medium text-indigo-600 hover:text-indigo-700"
+                    className="inline-flex items-center gap-1 text-[0.75rem] font-medium text-pine hover:text-pine-hover"
                   >
                     {showUnlockKey ? (
                       <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
@@ -681,12 +683,12 @@ export default function EditorPage() {
                   value={unlockKey}
                   onChange={(e) => setUnlockKey(e.target.value)}
                   placeholder="Enter document access key"
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm text-slate-900"
+                  className="font-technical w-full rounded-[3px] border border-rule-strong bg-paper/45 px-3 py-2 text-[0.875rem] text-ink placeholder:text-ink-placeholder"
                 />
               </div>
 
               {error && (
-                <p role="alert" className="text-xs font-medium text-rose-600">
+                <p role="alert" className="text-[0.8125rem] font-medium text-oxblood">
                   {error}
                 </p>
               )}
@@ -694,9 +696,9 @@ export default function EditorPage() {
               <button
                 type="submit"
                 disabled={unlocking}
-                className="w-full rounded-lg bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700 disabled:opacity-60"
+                className="w-full rounded-[3px] border border-pine bg-pine px-4 py-2 text-[0.875rem] font-medium text-sheet hover:border-pine-hover hover:bg-pine-hover disabled:opacity-60 transition-colors"
               >
-                {unlocking ? 'Verifying...' : 'Unlock & Connect'}
+                {unlocking ? 'Verifying...' : 'Unlock & Open Spec'}
               </button>
             </form>
           </section>
@@ -706,20 +708,23 @@ export default function EditorPage() {
   }
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900">
+    <div className="min-h-screen bg-paper text-ink">
       <a href="#editor-main" className="visually-hidden skip-link">
         Skip to document editor
       </a>
-      <header className="sticky top-0 z-20 border-b border-slate-200 bg-white/95 backdrop-blur-xs">
-        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-6 py-3">
-          <div className="flex items-center gap-3 min-w-0 flex-1">
+
+      <header className="sticky top-0 z-20 border-b border-rule bg-sheet">
+        <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
+          <div className="flex min-w-0 flex-1 items-center gap-3">
             <Link
               to="/"
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-600 hover:bg-slate-50 hover:text-slate-900 transition-colors shrink-0"
+              className="inline-flex shrink-0 items-center gap-1.5 rounded-[3px] border border-rule px-2.5 py-1 text-[0.75rem] font-medium text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink transition-colors"
             >
               <ArrowLeft className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Specs</span>
+              <span>Index</span>
             </Link>
+
+            <span className="h-4 w-px shrink-0 bg-rule" aria-hidden="true" />
 
             <label htmlFor="document-title-input" className="visually-hidden">
               Document title
@@ -737,60 +742,65 @@ export default function EditorPage() {
               }}
               placeholder="Untitled Technical Spec"
               disabled={loading}
-              className="min-w-0 flex-1 rounded-md border border-transparent hover:border-slate-200 focus:border-indigo-300 bg-transparent px-2 py-1 text-base font-semibold text-slate-900"
+              className="font-editorial min-w-0 flex-1 rounded-[2px] border border-transparent bg-transparent px-1.5 py-0.5 text-[1.15rem] font-medium leading-tight text-ink hover:border-rule focus:border-pine placeholder:text-ink-placeholder"
             />
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {visibility === 'private' && (
-              <span className="inline-flex items-center gap-1 rounded-full bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 border border-indigo-200">
+              <span className="font-technical inline-flex items-center gap-1 rounded-[2px] border border-pine-line bg-pine-wash px-1.5 py-0.5 text-[0.6875rem] uppercase tracking-[0.06em] text-pine">
                 <Lock className="h-3 w-3" aria-hidden="true" />
                 <span>Private</span>
               </span>
             )}
 
             <span
-              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium border ${
+              className={`font-technical inline-flex items-center gap-1.5 px-1.5 py-0.5 text-[0.75rem] ${
                 connectionStatus === 'connected'
-                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  ? 'text-forest'
                   : connectionStatus === 'connecting'
-                    ? 'bg-amber-50 text-amber-700 border-amber-200'
-                    : 'bg-slate-100 text-slate-600 border-slate-200'
+                    ? 'text-ochre'
+                    : 'text-ink-muted'
               }`}
             >
-              {connectionStatus === 'connected' ? (
-                <Wifi className="h-3 w-3" aria-hidden="true" />
-              ) : (
-                <WifiOff className="h-3 w-3" aria-hidden="true" />
-              )}
+              <span
+                aria-hidden="true"
+                className={`h-2 w-2 rounded-[1px] ${
+                  connectionStatus === 'connected'
+                    ? 'bg-forest'
+                    : connectionStatus === 'connecting'
+                      ? 'bg-ochre'
+                      : 'bg-ink-muted'
+                }`}
+              />
               <span>
                 {connectionStatus === 'connected'
-                  ? 'CRDT Live'
+                  ? 'Live'
                   : connectionStatus === 'connecting'
-                    ? 'Syncing...'
+                    ? 'Syncing'
                     : 'Offline'}
               </span>
             </span>
 
             {collaborators.length > 0 && (
               <div
-                className="flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1"
+                className="flex items-center gap-1.5 border-l border-rule pl-2"
                 aria-label={`${collaborators.length} active collaborators`}
               >
-                <Users className="h-3.5 w-3.5 text-slate-500" aria-hidden="true" />
-                <div className="flex -space-x-1">
+                <Users className="h-3.5 w-3.5 text-ink-muted" aria-hidden="true" />
+                <div className="flex items-center gap-0.5">
                   {collaborators.slice(0, 4).map((user) => (
                     <span
                       key={user.socketId || user.userId}
                       title={user.name}
-                      style={{ backgroundColor: user.color || '#4f46e5' }}
-                      className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold text-white ring-2 ring-white"
+                      style={{ backgroundColor: user.color || '#1d4e4a' }}
+                      className="font-technical inline-flex min-w-5 items-center justify-center rounded-[2px] px-1 py-0.5 text-[0.6875rem] font-semibold leading-none text-sheet"
                     >
                       {(user.name || 'C').charAt(0).toUpperCase()}
                     </span>
                   ))}
                 </div>
-                <span className="text-xs font-medium text-slate-600">
+                <span className="font-technical text-[0.75rem] text-ink-soft">
                   {collaborators.length}
                 </span>
               </div>
@@ -806,21 +816,21 @@ export default function EditorPage() {
               onChange={(e) => updateDisplayName(e.target.value)}
               maxLength={40}
               aria-label="Collaborator display name"
-              className="w-28 rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs font-medium text-slate-700"
+              className="font-technical w-28 border-0 border-b border-rule-strong bg-transparent px-1 py-1 text-[0.75rem] text-ink hover:border-pine focus:border-pine"
             />
 
-            <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-600">
-              v{version} · {totalBlocks} {totalBlocks === 1 ? 'block' : 'blocks'}
+            <span className="font-technical hidden border-l border-rule pl-2 text-[0.75rem] text-ink-muted sm:inline">
+              v{version} &middot; {totalBlocks} {totalBlocks === 1 ? 'blk' : 'blks'}
             </span>
 
-            <div aria-live="polite" className="text-xs font-medium">
+            <div aria-live="polite" className="font-technical text-[0.75rem]">
               {isDirty ? (
-                <span className="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-1 text-amber-700 border border-amber-200">
+                <span className="inline-flex items-center rounded-[2px] border border-ochre-line bg-ochre-wash px-1.5 py-0.5 text-ochre">
                   Unsaved
                 </span>
               ) : statusMessage ? (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2.5 py-1 text-emerald-700 border border-emerald-200">
-                  <CheckCircle2 className="h-3.5 w-3.5" aria-hidden="true" />
+                <span className="inline-flex items-center gap-1 rounded-[2px] border border-forest-line bg-forest-wash px-1.5 py-0.5 text-forest">
+                  <Check className="h-3 w-3" aria-hidden="true" />
                   {statusMessage}
                 </span>
               ) : null}
@@ -830,14 +840,14 @@ export default function EditorPage() {
               type="button"
               onClick={() => setShowOutline((prev) => !prev)}
               aria-pressed={showOutline}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors ${
+              className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-[0.75rem] font-medium transition-colors ${
                 showOutline
-                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                  ? 'border-pine bg-pine-wash text-pine'
+                  : 'border-rule bg-sheet text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink'
               }`}
             >
               <GitFork className="h-3.5 w-3.5" aria-hidden="true" />
-              <span>AST Tree</span>
+              <span>Outline</span>
             </button>
 
             <div ref={exportContainerRef} className="relative">
@@ -854,16 +864,16 @@ export default function EditorPage() {
                   setExportMenuOpen((prev) => !prev);
                 }}
                 onKeyDown={handleExportTriggerKeyDown}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-colors disabled:opacity-60 ${
+                className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-[0.75rem] font-medium transition-colors disabled:opacity-60 ${
                   exportMenuOpen
-                    ? 'border-indigo-300 bg-indigo-50 text-indigo-700'
-                    : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+                    ? 'border-pine bg-pine-wash text-pine'
+                    : 'border-rule bg-sheet text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink'
                 }`}
               >
                 <Download className="h-3.5 w-3.5" aria-hidden="true" />
                 <span>
                   {exportingFormat
-                    ? `Exporting ${exportingFormat.toUpperCase()}...`
+                    ? `${exportingFormat.toUpperCase()}...`
                     : 'Export'}
                 </span>
                 <ChevronDown className="h-3 w-3 opacity-75" aria-hidden="true" />
@@ -875,7 +885,7 @@ export default function EditorPage() {
                   role="menu"
                   aria-labelledby={exportTriggerId}
                   onKeyDown={handleExportMenuKeyDown}
-                  className="absolute right-0 mt-1.5 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-lg z-30"
+                  className="doc-dialog absolute right-0 z-30 mt-1.5 w-56 rounded-[3px] border border-rule-strong bg-sheet p-1"
                 >
                   {Object.entries(EXPORT_FORMAT_META).map(([format, meta], idx) => (
                     <button
@@ -886,9 +896,12 @@ export default function EditorPage() {
                       type="button"
                       role="menuitem"
                       onClick={() => handleExportFormat(format)}
-                      className="flex w-full items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs font-medium text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 focus-visible:bg-indigo-50 focus-visible:text-indigo-700 transition-colors"
+                      className="flex w-full items-center justify-between gap-2 rounded-[2px] px-2.5 py-2 text-left text-[0.8125rem] font-medium text-ink hover:bg-pine-wash hover:text-pine focus-visible:bg-pine-wash focus-visible:text-pine transition-colors"
                     >
-                      <span>{meta.label}</span>
+                      <span>{meta.label.replace(/\s*\(\.[^)]+\)$/, '')}</span>
+                      <span className="font-technical text-[0.6875rem] text-ink-muted">
+                        .{meta.extension}
+                      </span>
                     </button>
                   ))}
                 </div>
@@ -899,7 +912,7 @@ export default function EditorPage() {
               type="button"
               onClick={handleSave}
               disabled={saving || loading}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white shadow-xs hover:bg-indigo-700 disabled:opacity-60 transition-colors"
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-pine bg-pine px-3 py-1 text-[0.75rem] font-medium text-sheet hover:border-pine-hover hover:bg-pine-hover disabled:opacity-60 transition-colors"
             >
               <Save className="h-3.5 w-3.5" aria-hidden="true" />
               <span>{saving ? 'Saving...' : 'Save'}</span>
@@ -908,14 +921,14 @@ export default function EditorPage() {
         </div>
       </header>
 
-      <main id="editor-main" tabIndex={-1} className="mx-auto max-w-6xl px-6 py-8">
+      <main id="editor-main" tabIndex={-1} className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
         <h1 className="visually-hidden">{title || 'Document AST Editor'}</h1>
 
         {lockNotice && (
           <div
             role="status"
             aria-live="polite"
-            className="mx-auto mb-4 flex max-w-3xl items-center gap-2 rounded-xl border border-amber-200 bg-amber-50 px-4 py-2.5 text-xs font-medium text-amber-800"
+            className="mx-auto mb-4 flex max-w-[49rem] items-center gap-2 rounded-[3px] border border-ochre-line bg-ochre-wash px-4 py-2 text-[0.8125rem] font-medium text-ochre"
           >
             <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>{lockNotice}</span>
@@ -925,7 +938,7 @@ export default function EditorPage() {
         {error && (
           <div
             role="alert"
-            className="mx-auto mb-6 flex max-w-3xl items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-700"
+            className="mx-auto mb-6 flex max-w-[49rem] items-start gap-2.5 rounded-[3px] border border-oxblood-line bg-oxblood-wash px-4 py-3 text-[0.875rem] text-oxblood"
           >
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{error}</span>
@@ -934,31 +947,36 @@ export default function EditorPage() {
 
         {loading ? (
           <div
-            className="mx-auto max-w-3xl space-y-4"
+            className="spec-sheet mx-auto max-w-[49rem] space-y-5 rounded-[3px] px-6 py-10 sm:px-10"
             aria-busy="true"
             aria-label="Loading document AST"
           >
-            <div className="h-12 animate-pulse rounded-xl bg-white border border-slate-200" />
-            <div className="h-28 animate-pulse rounded-xl bg-white border border-slate-200" />
+            <div className="h-8 w-3/5 animate-pulse rounded-[2px] bg-stone" />
+            <div className="h-4 w-full animate-pulse rounded-[2px] bg-stone" />
+            <div className="h-4 w-5/6 animate-pulse rounded-[2px] bg-stone" />
+            <div className="h-24 w-full animate-pulse rounded-[2px] bg-stone" />
           </div>
         ) : (
           <div className="flex flex-col gap-6 lg:flex-row lg:items-start">
             <section
               aria-label="Document block editor"
-              className="mx-auto w-full max-w-3xl flex-1 rounded-2xl border border-slate-200/90 bg-white p-6 sm:p-8 shadow-2xs"
+              className="spec-sheet mx-auto w-full max-w-[49rem] flex-1 rounded-[3px] px-5 py-7 sm:px-10 sm:py-10"
             >
               {rootBlocks.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 px-6 py-12 text-center">
-                  <p className="text-sm font-medium text-slate-700">
-                    This document AST has no blocks yet.
+                <div className="rounded-[3px] border border-dashed border-rule-strong bg-paper/60 px-6 py-14 text-center">
+                  <p className="font-editorial text-[1.25rem] font-medium text-ink">
+                    Blank specification sheet
                   </p>
-                  <div className="mt-4 flex flex-wrap justify-center gap-2">
+                  <p className="mt-1.5 text-[0.875rem] text-ink-soft">
+                    Choose an opening block to start drafting.
+                  </p>
+                  <div className="mt-5 flex flex-wrap justify-center gap-2">
                     {QUICK_ADD_OPTIONS.slice(0, 4).map((opt) => (
                       <button
                         key={opt.type}
                         type="button"
                         onClick={() => handleAppendRootBlock(opt.type)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 hover:border-indigo-300 hover:text-indigo-700 transition-colors"
+                        className="inline-flex items-center gap-1 rounded-[3px] border border-rule-strong bg-sheet px-3 py-1.5 text-[0.8125rem] font-medium text-ink hover:border-pine hover:bg-pine-wash/50 hover:text-pine transition-colors"
                       >
                         <Plus className="h-3.5 w-3.5" aria-hidden="true" />
                         <span>{opt.label}</span>
@@ -972,54 +990,51 @@ export default function EditorPage() {
                     role="status"
                     aria-live="polite"
                     aria-label="Active AST cursor and selection bounds"
-                    className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3.5 py-2 text-xs text-slate-600"
+                    className="mb-7 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-rule pb-3 font-technical text-[0.6875rem] text-ink-muted"
                   >
                     {activeSelection ? (
                       <>
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="inline-flex items-center gap-1 rounded bg-indigo-50 px-2 py-0.5 font-mono text-[11px] font-semibold text-indigo-700 border border-indigo-200">
-                            <Layers className="h-3 w-3" aria-hidden="true" />
-                            <span>
-                              Node #{formatAstPathLabel(activeSelection.pathIndices)}
-                            </span>
+                          <span className="font-semibold text-pine">
+                            &sect; {formatAstPathLabel(activeSelection.pathIndices)}
                           </span>
-                          <span className="font-medium text-slate-800 capitalize">
+                          <span className="text-ink">
                             {globalBounds?.ancestorTypes?.length > 1
-                              ? globalBounds.ancestorTypes.join(' › ')
+                              ? globalBounds.ancestorTypes.join(' / ')
                               : activeSelection.nodeType}
                           </span>
-                          <span className="text-slate-400">·</span>
-                          <span className="font-mono text-[11px] text-slate-500">
-                            Depth {activeSelection.depth} ({activeSelection.flatIndex + 1}/
+                          <span aria-hidden="true">&middot;</span>
+                          <span>
+                            depth {activeSelection.depth} ({activeSelection.flatIndex + 1}/
                             {activeSelection.totalNodes})
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 font-mono text-[11px]">
-                          <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-700">
+                        <div className="flex flex-wrap items-center gap-3 text-ink-soft">
+                          <span>
                             Ln {activeSelection.line}, Col {activeSelection.column}
                           </span>
-                          <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-700">
+                          <span>
                             {activeSelection.isCollapsed
-                              ? `Caret ${activeSelection.start}/${activeSelection.contentLength}`
-                              : `Bounds [${activeSelection.start}..${activeSelection.end}] (${activeSelection.selectionLength} chars)`}
+                              ? `${activeSelection.start}/${activeSelection.contentLength}`
+                              : `[${activeSelection.start}..${activeSelection.end}] (${activeSelection.selectionLength})`}
                           </span>
                           {globalBounds && (
-                            <span className="rounded bg-white px-2 py-0.5 border border-slate-200 text-slate-600">
+                            <span className="text-ink-muted">
                               {activeSelection.isCollapsed
-                                ? `Doc ${globalBounds.globalStart}/${globalBounds.totalCharacters}`
-                                : `Doc [${globalBounds.globalStart}..${globalBounds.globalEnd}]/${globalBounds.totalCharacters}`}
+                                ? `doc ${globalBounds.globalStart}/${globalBounds.totalCharacters}`
+                                : `doc [${globalBounds.globalStart}..${globalBounds.globalEnd}]/${globalBounds.totalCharacters}`}
                             </span>
                           )}
                         </div>
                       </>
                     ) : (
-                      <span className="text-slate-500">
-                        Focus any AST block to track active cursor &amp; selection bounds (Arrow keys or Ctrl/Cmd+Home/End navigate across nodes).
+                      <span>
+                        Click any block to inspect AST path &amp; cursor bounds &middot; Arrows &amp; Ctrl/Cmd+Home/End traverse nodes
                       </span>
                     )}
                   </div>
 
-                  <div className="space-y-3">
+                  <div className="space-y-2">
                     {rootBlocks.map((node) => (
                       <BlockRenderer
                         key={node.blockId}
@@ -1050,20 +1065,20 @@ export default function EditorPage() {
             {showOutline && (
               <aside
                 aria-label="AST structure outline"
-                className="w-full lg:w-72 shrink-0 rounded-2xl border border-slate-200 bg-white p-4 shadow-2xs"
+                className="spec-sheet w-full shrink-0 rounded-[3px] lg:sticky lg:top-[4.25rem] lg:w-64"
               >
-                <div className="mb-3 flex items-center justify-between border-b border-slate-100 pb-2">
-                  <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
-                    AST Structure
+                <div className="flex items-center justify-between border-b border-rule bg-stone/60 px-3.5 py-2.5">
+                  <h2 className="font-technical text-[0.6875rem] font-medium uppercase tracking-[0.1em] text-ink-soft">
+                    Outline
                   </h2>
-                  <span className="text-[11px] font-mono text-slate-400">
-                    {totalBlocks} nodes
+                  <span className="font-technical text-[0.6875rem] text-ink-muted">
+                    {totalBlocks} {totalBlocks === 1 ? 'node' : 'nodes'}
                   </span>
                 </div>
                 {rootBlocks.length === 0 ? (
-                  <p className="text-xs text-slate-400">Empty tree</p>
+                  <p className="px-3.5 py-4 text-[0.75rem] text-ink-muted">Empty tree</p>
                 ) : (
-                  <ul className="space-y-0.5 max-h-[70vh] overflow-y-auto">
+                  <ul className="max-h-[70vh] overflow-y-auto py-1">
                     {rootBlocks.map((node) => (
                       <AstOutlineNode
                         key={node.blockId}

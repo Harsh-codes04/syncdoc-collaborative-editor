@@ -19,9 +19,9 @@ import {
 import { getAstNavigationIntent } from '../types/cursorBounds.js';
 
 const HEADING_STYLES = {
-  1: 'text-2xl sm:text-3xl font-bold tracking-tight text-slate-900',
-  2: 'text-xl sm:text-2xl font-semibold tracking-tight text-slate-900',
-  3: 'text-lg font-semibold text-slate-800',
+  1: 'font-editorial text-[1.75rem] sm:text-[2.1rem] font-semibold leading-[1.18] tracking-[-0.025em] text-ink',
+  2: 'font-editorial text-[1.375rem] sm:text-[1.6rem] font-medium leading-[1.24] tracking-[-0.018em] text-ink',
+  3: 'font-editorial text-[1.15rem] sm:text-[1.25rem] font-semibold leading-[1.3] tracking-[-0.01em] text-ink',
 };
 
 const TYPE_LABELS = {
@@ -34,11 +34,21 @@ const TYPE_LABELS = {
   [BLOCK_TYPES.LIST_ITEM]: 'List Item',
 };
 
+const TYPE_SHORT_TAGS = {
+  [BLOCK_TYPES.HEADING]: 'H',
+  [BLOCK_TYPES.PARAGRAPH]: 'P',
+  [BLOCK_TYPES.CODE]: 'CODE',
+  [BLOCK_TYPES.CALLOUT]: 'NOTE',
+  [BLOCK_TYPES.QUOTE]: 'QUOTE',
+  [BLOCK_TYPES.LIST]: 'LIST',
+  [BLOCK_TYPES.LIST_ITEM]: 'ITEM',
+};
+
 function formatRemoteSelectionBadge(collab) {
   const sel = collab.selection;
   if (!sel) return collab.name;
   if (sel.start === sel.end) {
-    return `${collab.name} · Ln ${sel.line}:${sel.column}`;
+    return `${collab.name} · ${sel.line}:${sel.column}`;
   }
   return `${collab.name} · [${sel.start}..${sel.end}]`;
 }
@@ -243,18 +253,18 @@ function BlockRenderer({
         <textarea
           {...getTextareaProps(`Heading level ${headingLevel} block`)}
           rows={1}
-          placeholder={`Heading ${headingLevel}`}
-          className={`auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 focus:outline-none placeholder:text-slate-300 ${HEADING_STYLES[headingLevel]}`}
+          placeholder={`Section heading ${headingLevel}`}
+          className={`auto-grow-textarea w-full resize-none overflow-hidden border-0 bg-transparent p-0 focus:outline-none placeholder:text-ink-placeholder ${HEADING_STYLES[headingLevel]}`}
         />
       );
     }
 
     if (node.type === BLOCK_TYPES.CODE) {
       return (
-        <div className="code-surface rounded-lg border border-slate-800 shadow-xs overflow-hidden">
-          <div className="flex items-center justify-between px-3 py-2 border-b border-slate-800 bg-slate-950/60">
+        <div className="code-surface overflow-hidden rounded-[3px] border">
+          <div className="flex items-center justify-between border-b border-terminal-rule bg-terminal-bar px-3.5 py-2">
             <div className="flex items-center gap-2">
-              <Code2 className="w-4 h-4 text-indigo-400" aria-hidden="true" />
+              <Code2 className="h-3.5 w-3.5 text-terminal-accent" aria-hidden="true" />
               <label htmlFor={`lang-${node.blockId}`} className="visually-hidden">
                 Code language
               </label>
@@ -267,7 +277,7 @@ function BlockRenderer({
                     attributes: { language: e.target.value },
                   })
                 }
-                className="rounded bg-slate-800 px-2 py-0.5 text-xs font-medium text-indigo-200 border border-slate-700 disabled:opacity-60"
+                className="font-technical rounded-[2px] border border-terminal-rule bg-terminal px-2 py-0.5 text-[0.75rem] font-medium text-terminal-accent disabled:opacity-60"
               >
                 {CODE_LANGUAGES.map((lang) => (
                   <option key={lang} value={lang}>
@@ -279,17 +289,17 @@ function BlockRenderer({
             <button
               type="button"
               onClick={handleCopyCode}
-              className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition-colors"
+              className="font-technical inline-flex items-center gap-1.5 rounded-[2px] border border-terminal-rule px-2 py-0.5 text-[0.6875rem] uppercase tracking-[0.06em] text-terminal-ink hover:border-terminal-accent hover:text-terminal-accent transition-colors"
               aria-label="Copy code snippet"
             >
               {copied ? (
                 <>
-                  <Check className="w-3.5 h-3.5 text-emerald-400" aria-hidden="true" />
+                  <Check className="h-3 w-3 text-terminal-accent" aria-hidden="true" />
                   <span>Copied</span>
                 </>
               ) : (
                 <>
-                  <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                  <Copy className="h-3 w-3" aria-hidden="true" />
                   <span>Copy</span>
                 </>
               )}
@@ -303,7 +313,7 @@ function BlockRenderer({
             rows={3}
             spellCheck={false}
             placeholder="// Write code snippet..."
-            className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent px-4 py-3 font-mono text-sm leading-6 text-slate-100 border-0 focus:outline-none placeholder:text-slate-500"
+            className="auto-grow-textarea font-technical w-full resize-none overflow-hidden border-0 bg-transparent px-4 py-3.5 text-[0.84rem] leading-[1.65] text-terminal-ink focus:outline-none placeholder:text-[#989386]"
           />
         </div>
       );
@@ -311,52 +321,52 @@ function BlockRenderer({
 
     if (node.type === BLOCK_TYPES.CALLOUT) {
       return (
-        <div className="rounded-lg border border-indigo-200 border-l-4 border-l-indigo-500 bg-indigo-50/55 p-4">
+        <div className="border-l-[3px] border-pine bg-pine-wash/55 px-4 py-3.5">
           <div className="flex items-start gap-2.5">
             <Info
-              className="w-4 h-4 text-indigo-600 mt-1 shrink-0"
+              className="mt-1 h-4 w-4 shrink-0 text-pine"
               aria-hidden="true"
             />
             <textarea
               {...getTextareaProps('Callout block')}
               rows={1}
-              placeholder="Callout summary or architectural note..."
-              className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-sm sm:text-base font-medium leading-relaxed text-slate-800 focus:outline-none placeholder:text-indigo-300"
+              placeholder="Architectural note or invariant..."
+              className="auto-grow-textarea w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[0.9375rem] font-medium leading-[1.6] text-ink focus:outline-none placeholder:text-ink-placeholder"
             />
           </div>
-          {renderNestedChildren('border-indigo-200')}
+          {renderNestedChildren('border-pine-line')}
         </div>
       );
     }
 
     if (node.type === BLOCK_TYPES.QUOTE) {
       return (
-        <div className="rounded-r-lg border-l-4 border-slate-300 bg-slate-100/70 px-4 py-3">
+        <div className="border-l-2 border-rule-strong bg-stone/45 px-4 py-3">
           <div className="flex items-start gap-2.5">
             <Quote
-              className="w-4 h-4 text-slate-400 mt-1 shrink-0"
+              className="mt-1 h-3.5 w-3.5 shrink-0 text-ink-muted"
               aria-hidden="true"
             />
             <textarea
               {...getTextareaProps('Quote block')}
               rows={1}
               placeholder="Quoted rationale or reference..."
-              className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base italic leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-400"
+              className="auto-grow-textarea font-editorial w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[1.0625rem] italic leading-[1.6] text-ink-soft focus:outline-none placeholder:text-ink-placeholder"
             />
           </div>
-          {renderNestedChildren('border-slate-300')}
+          {renderNestedChildren('border-rule-strong')}
         </div>
       );
     }
 
     if (node.type === BLOCK_TYPES.LIST) {
       return (
-        <div className="rounded-lg border border-slate-200 bg-white px-4 py-3">
-          <div className="flex items-center gap-2 text-xs font-medium text-slate-500 mb-2">
-            <List className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>List container</span>
+        <div className="border-l border-rule pl-4 py-1">
+          <div className="mb-2 flex items-center gap-1.5 font-technical text-[0.6875rem] uppercase tracking-[0.1em] text-ink-muted">
+            <List className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>List</span>
           </div>
-          {renderNestedChildren('border-slate-200', true)}
+          {renderNestedChildren('border-rule', true)}
         </div>
       );
     }
@@ -365,17 +375,17 @@ function BlockRenderer({
       return (
         <div className="flex items-start gap-2.5">
           <span
-            className="mt-2.5 h-1.5 w-1.5 rounded-full bg-slate-400 shrink-0"
+            className="mt-[0.68rem] h-1.5 w-1.5 shrink-0 rounded-[1px] bg-ink-muted"
             aria-hidden="true"
           />
-          <div className="flex-1 min-w-0">
+          <div className="min-w-0 flex-1">
             <textarea
               {...getTextareaProps('List item block')}
               rows={1}
               placeholder="List item..."
-              className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-300"
+              className="auto-grow-textarea w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[0.96875rem] leading-[1.65] text-ink focus:outline-none placeholder:text-ink-placeholder"
             />
-            {node.children?.length > 0 && renderNestedChildren('border-slate-200')}
+            {node.children?.length > 0 && renderNestedChildren('border-rule')}
           </div>
         </div>
       );
@@ -386,7 +396,7 @@ function BlockRenderer({
         {...getTextareaProps('Paragraph block')}
         rows={1}
         placeholder="Write specification text..."
-        className="auto-grow-textarea w-full resize-none overflow-hidden bg-transparent border-0 p-0 text-base leading-relaxed text-slate-700 focus:outline-none placeholder:text-slate-300"
+        className="auto-grow-textarea w-full resize-none overflow-hidden border-0 bg-transparent p-0 text-[0.96875rem] leading-[1.68] text-ink focus:outline-none placeholder:text-ink-placeholder"
       />
     );
   }
@@ -397,7 +407,7 @@ function BlockRenderer({
       : QUICK_ADD_OPTIONS.slice(0, 4);
 
     return (
-      <div className={`mt-3 pl-4 border-l-2 ${borderColorClass} space-y-2`}>
+      <div className={`mt-3 space-y-2 border-l ${borderColorClass} pl-4`}>
         {node.children?.map((child) => (
           <BlockRenderer
             key={child.blockId}
@@ -420,18 +430,18 @@ function BlockRenderer({
             onNavigateAcrossBlocks={onNavigateAcrossBlocks}
           />
         ))}
-        <div className="flex flex-wrap items-center gap-1.5 pt-1">
-          <span className="text-[11px] font-medium text-slate-400 mr-1">
-            Nest inside:
+        <div className="flex flex-wrap items-center gap-1.5 pt-1 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+          <span className="mr-1 font-technical text-[0.6875rem] uppercase tracking-[0.06em] text-ink-muted">
+            Nest:
           </span>
           {childAddOptions.map((opt) => (
             <button
               key={opt.type}
               type="button"
               onClick={() => onAddChild(node.blockId, opt.type)}
-              className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-white/90 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:text-indigo-700 transition-colors"
+              className="inline-flex items-center gap-1 rounded-[2px] border border-rule bg-sheet px-2 py-0.5 text-[0.6875rem] font-medium text-ink-soft hover:border-pine hover:text-pine transition-colors"
             >
-              <Plus className="w-3 h-3" aria-hidden="true" />
+              <Plus className="h-3 w-3" aria-hidden="true" />
               <span>{opt.label}</span>
               <span className="visually-hidden">
                 {` inside ${TYPE_LABELS[node.type] || node.type} block ${node.order + 1}`}
@@ -448,45 +458,55 @@ function BlockRenderer({
       ? [{ type: BLOCK_TYPES.LIST_ITEM, label: 'List Item' }]
       : QUICK_ADD_OPTIONS.slice(0, 4);
 
+  const showHeaderAlways =
+    isActiveBlock || isLockedByOther || remotePresence.length > 0;
+
   return (
     <div
       style={
         isLockedByOther
-          ? { borderColor: lockInfo.color }
-          : isActiveBlock || isLockedBySelf
-            ? { borderColor: '#818cf8' }
-            : undefined
+          ? { borderLeftColor: lockInfo.color }
+          : undefined
       }
-      className={`group relative rounded-xl border px-3 py-2.5 transition-colors ${
+      className={`group relative border-l-2 py-2 pl-3.5 pr-1 transition-colors ${
         isLockedByOther
-          ? 'bg-amber-50/40'
-          : isActiveBlock
-            ? 'bg-white ring-1 ring-indigo-100'
-            : 'border-transparent hover:border-slate-200/80 focus-within:border-indigo-200/80 bg-white/70 hover:bg-white focus-within:bg-white'
+          ? 'bg-ochre-wash/45'
+          : isActiveBlock || isLockedBySelf
+            ? 'border-l-pine bg-stone/30'
+            : 'border-l-transparent hover:border-l-rule'
       }`}
       data-block-id={node.blockId}
       data-block-type={node.type}
       data-active-node={isActiveBlock ? 'true' : undefined}
     >
-      <div className="flex items-center justify-between gap-2 mb-1.5">
+      <div
+        className={`mb-1 flex items-center justify-between gap-2 transition-opacity ${
+          showHeaderAlways
+            ? 'opacity-100'
+            : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100'
+        }`}
+      >
         <div className="flex flex-wrap items-center gap-2">
-          <span className="inline-flex items-center rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-500">
-            {TYPE_LABELS[node.type] || node.type}
-            {node.type === BLOCK_TYPES.HEADING ? ` H${headingLevel}` : ''}
+          <span className="font-technical text-[0.6875rem] font-medium uppercase tracking-[0.08em] text-ink-muted">
+            {node.type === BLOCK_TYPES.HEADING
+              ? `H${headingLevel}`
+              : TYPE_SHORT_TAGS[node.type] || node.type}
+            <span className="ml-1.5 font-normal text-ink-placeholder">
+              #{node.order}
+            </span>
           </span>
-          <span className="text-[11px] font-mono text-slate-400 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
-            #{node.order}
-          </span>
+
           {isActiveBlock && (
-            <span className="inline-flex items-center rounded bg-indigo-50 px-1.5 py-0.5 font-mono text-[10px] font-medium text-indigo-700 border border-indigo-200">
+            <span className="font-technical rounded-[2px] border border-pine-line bg-pine-wash px-1.5 py-px text-[0.6875rem] font-medium text-pine">
               {activeSelection.isCollapsed
                 ? `Ln ${activeSelection.line}:${activeSelection.column}`
                 : `[${activeSelection.start}..${activeSelection.end}]`}
             </span>
           )}
+
           {node.type === BLOCK_TYPES.HEADING && (
             <div
-              className="flex items-center gap-0.5 rounded-md border border-slate-200 bg-slate-50 p-0.5 opacity-60 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity"
+              className="flex items-center border border-rule bg-sheet"
               role="group"
               aria-label="Heading level"
             >
@@ -499,10 +519,10 @@ function BlockRenderer({
                   onClick={() =>
                     onUpdate(node.blockId, { attributes: { level: lvl } })
                   }
-                  className={`rounded px-1.5 py-0.5 text-[11px] font-semibold transition-colors disabled:opacity-50 ${
+                  className={`font-technical px-1.5 py-0.5 text-[0.6875rem] font-medium transition-colors disabled:opacity-50 ${
                     headingLevel === lvl
-                      ? 'bg-indigo-600 text-white'
-                      : 'text-slate-600 hover:bg-slate-200/70'
+                      ? 'bg-pine text-sheet'
+                      : 'text-ink-soft hover:bg-stone hover:text-ink'
                   }`}
                 >
                   H{lvl}
@@ -510,27 +530,29 @@ function BlockRenderer({
               ))}
             </div>
           )}
+
           {isLockedByOther && (
             <span
-              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium text-white shadow-2xs"
+              className="font-technical inline-flex items-center gap-1 rounded-[2px] px-1.5 py-0.5 text-[0.6875rem] font-medium text-sheet"
               style={{ backgroundColor: lockInfo.color }}
             >
-              <Lock className="w-3 h-3" aria-hidden="true" />
-              <span>Editing: {lockInfo.name}</span>
+              <Lock className="h-3 w-3" aria-hidden="true" />
+              <span>{lockInfo.name}</span>
             </span>
           )}
+
           {remotePresence.map((collab) => (
             <span
               key={collab.socketId || collab.userId}
-              className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium bg-white"
+              className="font-technical inline-flex items-center gap-1.5 rounded-[2px] border bg-sheet px-1.5 py-0.5 text-[0.6875rem] font-medium"
               style={{
-                borderColor: collab.color || '#4f46e5',
-                color: collab.color || '#4f46e5',
+                borderColor: collab.color || '#1d4e4a',
+                color: collab.color || '#1d4e4a',
               }}
             >
               <span
-                className="h-1.5 w-1.5 rounded-full"
-                style={{ backgroundColor: collab.color || '#4f46e5' }}
+                className="h-1.5 w-1.5 rounded-[1px]"
+                style={{ backgroundColor: collab.color || '#1d4e4a' }}
                 aria-hidden="true"
               />
               <span>{formatRemoteSelectionBadge(collab)}</span>
@@ -543,9 +565,9 @@ function BlockRenderer({
           disabled={isLockedByOther}
           onClick={() => onDelete(node.blockId)}
           aria-label={`Delete ${TYPE_LABELS[node.type] || 'block'} block`}
-          className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs font-medium text-slate-400 hover:bg-rose-50 hover:text-rose-600 opacity-50 group-hover:opacity-100 group-focus-within:opacity-100 disabled:opacity-30 disabled:pointer-events-none transition-all"
+          className="inline-flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-muted hover:border-oxblood-line hover:bg-oxblood-wash hover:text-oxblood disabled:pointer-events-none disabled:opacity-30 transition-colors"
         >
-          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+          <Trash2 className="h-3 w-3" aria-hidden="true" />
           <span className="sr-only sm:not-sr-only">Delete</span>
         </button>
       </div>
@@ -553,7 +575,7 @@ function BlockRenderer({
       <div>{renderEditorInput()}</div>
 
       {!isContainer && node.children?.length > 0 && (
-        <div className="mt-2 pl-4 border-l-2 border-slate-200 space-y-2">
+        <div className="mt-2 space-y-2 border-l border-rule pl-4">
           {node.children.map((child) => (
             <BlockRenderer
               key={child.blockId}
@@ -579,15 +601,18 @@ function BlockRenderer({
         </div>
       )}
 
-      <div className="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center gap-1.5 opacity-45 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-rule/70 pt-1.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity">
+        <span className="mr-1 font-technical text-[0.6875rem] uppercase tracking-[0.06em] text-ink-muted">
+          Insert:
+        </span>
         {siblingAddOptions.map((opt) => (
           <button
             key={opt.type}
             type="button"
             onClick={() => onAddAfter(node.blockId, opt.type)}
-            className="inline-flex items-center gap-1 rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-medium text-slate-600 hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 transition-colors"
+            className="inline-flex items-center gap-1 rounded-[2px] border border-rule bg-sheet px-2 py-0.5 text-[0.6875rem] font-medium text-ink-soft hover:border-pine hover:bg-pine-wash/50 hover:text-pine transition-colors"
           >
-            <Plus className="w-3 h-3" aria-hidden="true" />
+            <Plus className="h-3 w-3" aria-hidden="true" />
             <span>{opt.label}</span>
             <span className="visually-hidden">
               {` after ${TYPE_LABELS[node.type] || node.type} block ${node.order + 1}`}

@@ -1,31 +1,158 @@
 @import "tailwindcss";
 
+@theme {
+  --font-serif: "Newsreader", Georgia, "Times New Roman", serif;
+  --font-sans: "IBM Plex Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "IBM Plex Mono", "Cascadia Code", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-paper: #f6f4ee;
+  --color-sheet: #fdfcf9;
+  --color-stone: #efece3;
+  --color-stone-deep: #e6e2d6;
+  --color-rule: #dcd7ca;
+  --color-rule-strong: #857e70;
+
+  --color-ink: #1b1a17;
+  --color-ink-soft: #545047;
+  --color-ink-muted: #5f5a50;
+  --color-ink-placeholder: #7a7366;
+
+  --color-pine: #1d4e4a;
+  --color-pine-hover: #153a37;
+  --color-pine-wash: #e5eeec;
+  --color-pine-line: #8fb0ab;
+
+  --color-forest: #255c3e;
+  --color-forest-wash: #e7f0ea;
+  --color-forest-line: #93b8a2;
+
+  --color-ochre: #7c4d12;
+  --color-ochre-wash: #f5ecdb;
+  --color-ochre-line: #c7a66d;
+
+  --color-oxblood: #8e2a23;
+  --color-oxblood-hover: #701f19;
+  --color-oxblood-wash: #f7eae8;
+  --color-oxblood-line: #cfa09b;
+
+  --color-terminal: #181a18;
+  --color-terminal-bar: #121412;
+  --color-terminal-rule: #343833;
+  --color-terminal-ink: #e9e6de;
+  --color-terminal-accent: #8ec4be;
+}
+
+:root {
+  color-scheme: light;
+  --surface-paper: #f6f4ee;
+  --surface-sheet: #fdfcf9;
+  --surface-stone: #efece3;
+  --border-rule: #dcd7ca;
+  --border-control: #857e70;
+  --text-ink: #1b1a17;
+  --text-secondary: #545047;
+  --accent-pine: #1d4e4a;
+  --accent-pine-wash: #cbe0dd;
+  accent-color: #1d4e4a;
+  scrollbar-color: #857e70 #efece3;
+}
+
 @layer base {
+  html {
+    background-color: var(--surface-paper);
+    color: var(--text-ink);
+    font-family: var(--font-sans);
+    font-size-adjust: from-font;
+    line-height: 1.5;
+    text-align: start;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100svh;
+    background-color: var(--surface-paper);
+    color: var(--text-ink);
+    font-family: var(--font-sans);
+    overflow-wrap: break-word;
+  }
+
+  ::selection {
+    background-color: var(--accent-pine-wash);
+    color: #122927;
+  }
+
+  :where(h1, h2, h3) {
+    text-wrap: balance;
+  }
+
+  :where(p, blockquote) {
+    text-wrap: pretty;
+  }
+
   :where(a:any-link, button, input, textarea, select):focus-visible {
-    outline: 2px solid #4f46e5;
+    outline: 2px solid var(--accent-pine);
     outline-offset: 2px;
   }
 
   dialog:modal {
     overscroll-behavior: contain;
+    background-color: var(--surface-sheet);
+    color: var(--text-ink);
   }
 
   dialog::backdrop {
-    background: rgb(15 23 42 / 0.45);
-    backdrop-filter: blur(2px);
+    background: rgb(27 26 23 / 0.42);
     overflow: hidden;
     overscroll-behavior: contain;
   }
 }
 
+.font-editorial {
+  font-family: var(--font-serif);
+  font-optical-sizing: auto;
+  font-size-adjust: from-font;
+}
+
+.font-technical {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size-adjust: from-font;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.paper-rule {
+  background-image: linear-gradient(to right, var(--border-rule), var(--border-rule));
+  background-size: 100% 1px;
+  background-position: bottom;
+  background-repeat: no-repeat;
+}
+
+.spec-sheet {
+  background-color: var(--surface-sheet);
+  border: 1px solid var(--border-rule);
+  box-shadow: 0 1px 0 rgb(27 26 23 / 0.04);
+}
+
 .code-surface {
   color-scheme: only dark;
-  background-color: #0f172a;
-  color: #e2e8f0;
+  background-color: #181a18;
+  color: #e9e6de;
+  border-color: #2f332e;
 }
 
 .auto-grow-textarea {
   field-sizing: content;
+}
+
+.doc-dialog {
+  box-shadow:
+    0 24px 48px -18px rgb(27 26 23 / 0.22),
+    0 4px 12px -4px rgb(27 26 23 / 0.08);
 }
 
 .visually-hidden:where(:not(:focus-within, :active)) {
@@ -45,11 +172,23 @@
   top: 0.75rem;
   left: 0.75rem;
   z-index: 50;
-  border-radius: 0.5rem;
-  background-color: #4f46e5;
-  color: #ffffff;
+  border-radius: 3px;
+  background-color: var(--accent-pine);
+  color: #fdfcf9;
   padding: 0.5rem 0.875rem;
   font-size: 0.875rem;
-  font-weight: 600;
-  box-shadow: 0 4px 12px rgb(15 23 42 / 0.18);
+  font-weight: 500;
+  border: 1px solid #153a37;
+}
+
+@media (forced-colors: active) {
+  .spec-sheet,
+  .doc-dialog,
+  .code-surface {
+    border: 1px solid CanvasText;
+  }
+
+  :where(a:any-link, button, input, textarea, select):focus-visible {
+    outline: 2px solid Highlight;
+  }
 }
