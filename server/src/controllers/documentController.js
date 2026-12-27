@@ -297,7 +297,7 @@ export async function exportDocument(req, res) {
   if (exported.format === 'html') {
     res.setHeader(
       'Content-Security-Policy',
-      "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+      "default-src 'none'; style-src 'unsafe-inline'; script-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
     );
   }
   res.send(exported.buffer);

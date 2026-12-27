@@ -165,8 +165,28 @@ test('client XSS sanitizers strip dangerous tags, entity-decoded scripts, unsafe
   );
 
   const protoPayload = JSON.parse(
-    '[{"blockId":"b2","type":"paragraph","content":"Clean","attributes":{"__proto__":{"x":1},"constructor":"bad","a.b":"dot","accessKey":"secret"},"parentId":null,"order":0,"children":[]}]'
+    '[{"blockId":"b2","type":"paragraph","content":"Clean","attributes":{"__proto__":{"x":1},"constructor":"bad","a.b":"dot","accessKey":"secret","AccessKeyHash":"leak"},"parentId":null,"order":0,"children":[]}]'
   );
   const cleanedProto = sanitizeAstNodesClient(protoPayload);
   assert.deepEqual(cleanedProto[0].attributes, {});
+
+  // Multi-layer encoded XSS, &Tab; URI smuggling, nested URI chains, and style/template tags
+  assert.equal(
+    sanitizeClientText(
+      '&amp;amp;amp;lt;script&amp;amp;amp;gt;alert(1)&amp;amp;amp;lt;/script&amp;amp;amp;gt;Safe Spec'
+    ),
+    'Safe Spec'
+  );
+  assert.equal(
+    sanitizeClientText(
+      'java&amp;Tab;script:alert(1) data:text/html,java<script></script>script:evil() ok'
+    ),
+    'alert(1) evil() ok'
+  );
+  assert.equal(
+    sanitizeClientCodeText(
+      '<style>body{}</style><template><script>x()</script></template>const items: Array<string> = [];'
+    ),
+    'body{}x()const items: Array<string> = [];'
+  );
 });

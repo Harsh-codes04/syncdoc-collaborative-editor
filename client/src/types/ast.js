@@ -40,14 +40,18 @@ export const CODE_LANGUAGES = [
 const CONTROL_CHAR_PATTERN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
-  /\bj[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bv[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bdata\s*:\s*(?:text\/(?:html|javascript|xml)|application\/(?:x-)?javascript|application\/(?:xhtml\+)?xml|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
+  /j[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|v[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|data\s*:\s*(?:text\/(?:html|javascript|xml)|application\/(?:x-)?javascript|application\/(?:xhtml\+)?xml|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
 const ENCODED_OR_TAG_OPEN_PATTERN =
-  /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|amp|colon|#0*\d{1,7}|#x0*[0-9a-f]{1,6});?/i;
+  /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|amp|colon|tab|newline|quot|apos|#0*\d{1,7}|#x0*[0-9a-f]{1,6});?/i;
 const FALLBACK_DANGEROUS_HTML_PATTERN =
-  /<\s*(?:script|style)\b[^>]*>[\s\S]*?<\s*\/\s*(?:script|style)\s*>|<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base|svg|img|style|form)\b[^>]*>?|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+  /<\s*(?:script|style)\b[^>]*>[\s\S]*?<\s*\/\s*(?:script|style)\s*>|<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base|svg|img|style|form|template|noscript)\b[^>]*>?|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const FALLBACK_CODE_XSS_PATTERN =
-  /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+  /<\s*\/?\s*(?:script|style|iframe|object|embed|applet|meta|link|base|form|template|noscript)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SENSITIVE_NODE_KEYS = new Set(['accessKey', 'accessKeyHash', 'accessSalt', '__v']);
+const SENSITIVE_NODE_KEYS_LOWER = new Set(
+  Array.from(SENSITIVE_NODE_KEYS, (key) => key.toLowerCase())
+);
+const MAX_CLIENT_SANITIZE_PASSES = 8;
 const FORBIDDEN_NODE_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -70,14 +74,27 @@ function hasUnsafeUri(text) {
   return UNSAFE_URI_PATTERN.test(text);
 }
 
+function stripUnsafeUrisClient(value) {
+  let current = value;
+  for (let pass = 0; pass < MAX_CLIENT_SANITIZE_PASSES; pass += 1) {
+    const stripped = current.replace(UNSAFE_URI_PATTERN, '');
+    if (stripped === current) break;
+    current = stripped;
+  }
+  return current;
+}
+
 function decodeCommonEntities(text) {
   return text
     .replace(/&#x0*([0-9a-f]{1,6});?/gi, (_m, hex) => decodeNumericEntity(hex, 16))
     .replace(/&#0*(\d{1,7});?/g, (_m, dec) => decodeNumericEntity(dec, 10))
+    .replace(/&tab;/gi, '\t')
+    .replace(/&newline;/gi, '\n')
     .replace(/&lt;/gi, '<')
     .replace(/&gt;/gi, '>')
     .replace(/&colon;/gi, ':')
     .replace(/&quot;/gi, '"')
+    .replace(/&apos;/gi, "'")
     .replace(/&amp;/gi, '&');
 }
 
@@ -86,7 +103,7 @@ export function sanitizeClientText(value) {
   let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
 
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
-    for (let pass = 0; pass < 4; pass += 1) {
+    for (let pass = 0; pass < MAX_CLIENT_SANITIZE_PASSES; pass += 1) {
       const frag = DOMPurify.sanitize(current, {
         ALLOWED_TAGS: [],
         ALLOWED_ATTR: [],
@@ -99,10 +116,18 @@ export function sanitizeClientText(value) {
       }
       current = next;
     }
-    return current.replace(UNSAFE_URI_PATTERN, '').replace(CONTROL_CHAR_PATTERN, '');
+    if (/<(?:[a-z!/]|[^>]*>)/i.test(current)) {
+      const finalFrag = DOMPurify.sanitize(current, {
+        ALLOWED_TAGS: [],
+        ALLOWED_ATTR: [],
+        RETURN_DOM_FRAGMENT: true,
+      });
+      current = (finalFrag.textContent || '').replace(CONTROL_CHAR_PATTERN, '');
+    }
+    return stripUnsafeUrisClient(current).replace(CONTROL_CHAR_PATTERN, '');
   }
 
-  for (let pass = 0; pass < 4; pass += 1) {
+  for (let pass = 0; pass < MAX_CLIENT_SANITIZE_PASSES; pass += 1) {
     const stripped = current.replace(FALLBACK_DANGEROUS_HTML_PATTERN, '');
     const decoded = decodeCommonEntities(stripped).replace(CONTROL_CHAR_PATTERN, '');
     if (decoded === current) {
@@ -115,15 +140,16 @@ export function sanitizeClientText(value) {
     }
     current = decoded;
   }
-  return current.replace(UNSAFE_URI_PATTERN, '').replace(CONTROL_CHAR_PATTERN, '');
+  current = current.replace(FALLBACK_DANGEROUS_HTML_PATTERN, '');
+  return stripUnsafeUrisClient(current).replace(CONTROL_CHAR_PATTERN, '');
 }
 
 export function sanitizeClientCodeText(value) {
   if (value === undefined || value === null) return '';
-  return String(value)
+  const cleaned = String(value)
     .replace(CONTROL_CHAR_PATTERN, '')
-    .replace(FALLBACK_CODE_XSS_PATTERN, '')
-    .replace(UNSAFE_URI_PATTERN, '');
+    .replace(FALLBACK_CODE_XSS_PATTERN, '');
+  return stripUnsafeUrisClient(cleaned).replace(CONTROL_CHAR_PATTERN, '');
 }
 
 export function sanitizeAstNodesClient(nodes = []) {
@@ -140,6 +166,7 @@ export function sanitizeAstNodesClient(nodes = []) {
         key.startsWith('$') ||
         key.includes('.') ||
         SENSITIVE_NODE_KEYS.has(key) ||
+        SENSITIVE_NODE_KEYS_LOWER.has(key.toLowerCase()) ||
         FORBIDDEN_NODE_KEYS.has(key)
       ) {
         continue;

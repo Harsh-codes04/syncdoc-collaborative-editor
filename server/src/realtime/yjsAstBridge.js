@@ -14,6 +14,9 @@ const FORBIDDEN_ATTR_KEYS = new Set([
   'accessSalt',
   '__v',
 ]);
+const FORBIDDEN_ATTR_KEYS_LOWER = new Set(
+  Array.from(FORBIDDEN_ATTR_KEYS, (key) => key.toLowerCase())
+);
 
 export function applyTextDiff(yText, nextValue) {
   const prevValue = yText.toString();
@@ -196,7 +199,8 @@ export function sanitizeYDocAst(ydoc, origin = 'server-sanitize') {
           !key ||
           key.startsWith('$') ||
           key.includes('.') ||
-          FORBIDDEN_ATTR_KEYS.has(key)
+          FORBIDDEN_ATTR_KEYS.has(key) ||
+          FORBIDDEN_ATTR_KEYS_LOWER.has(key.toLowerCase())
         ) {
           pendingOps.push(() => yAttrs.delete(key));
           continue;

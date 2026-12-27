@@ -622,3 +622,128 @@ test('attachSyncGateway rejects oversized join keys and sanitizes malicious yjs:
     await new Promise((resolve) => httpServer.close(resolve));
   }
 });
+
+test('sanitizer blocks multi-layer encoded XSS, Tab/nested URI smuggling, and preserves Dates/ObjectIds on redaction', () => {
+  // 4x+ entity-encoded script tag must never survive decoding passes
+  assert.equal(
+    sanitizePlainText(
+      '&amp;amp;amp;lt;script&amp;amp;amp;gt;alert(1)&amp;amp;amp;lt;/script&amp;amp;amp;gt;Clean Spec'
+    ),
+    'Clean Spec'
+  );
+  // Named &Tab; smuggling and tag/data-URI chained javascript: reconstruction
+  assert.equal(
+    sanitizePlainText(
+      'java&amp;Tab;script:alert(1) data:text/html,java<script></script>script:evil() safe'
+    ),
+    'alert(1) evil() safe'
+  );
+  // Style/form/template tags stripped from code blocks while preserving TS generics
+  assert.equal(
+    sanitizeCodeText(
+      '<style>body{}</style><template><script>x()</script></template>const map: Map<string, number> = new Map();'
+    ),
+    'body{}x()const map: Map<string, number> = new Map();'
+  );
+
+  // Case-insensitive credential key stripping in attributes and Y.Doc
+  const attrs = sanitizeAttributes({
+    AccessKeyHash: 'leak',
+    ACCESSKEY: 'leak',
+    AccessSalt: 'leak',
+    language: 'typescript',
+  });
+  assert.deepEqual(attrs, { language: 'typescript' });
+
+  // Redaction strips case-variants of private keys while preserving Date and ObjectId-like values
+  const createdAt = new Date('2026-12-20T12:00:00.000Z');
+  const fakeObjectId = {
+    toHexString: () => '507f1f77bcf86cd799439011',
+  };
+  const redacted = redactSensitiveFields({
+    _id: fakeObjectId,
+    title: 'Private Spec',
+    createdAt,
+    AccessKeyHash: 'hash',
+    accesssalt: 'salt',
+    accessKey: 'secret',
+    nested: { AccessKey: 'nested-secret', ok: true },
+  });
+  assert.equal(redacted._id, fakeObjectId);
+  assert.ok(redacted.createdAt instanceof Date);
+  assert.equal(redacted.createdAt.toISOString(), '2026-12-20T12:00:00.000Z');
+  assert.equal(redacted.AccessKeyHash, undefined);
+  assert.equal(redacted.accesssalt, undefined);
+  assert.equal(redacted.accessKey, undefined);
+  assert.deepEqual(redacted.nested, { ok: true });
+});
+
+test('attachSyncGateway rejects null socket payloads cleanly and falls back when userId is pure XSS', async () => {
+  const docId = '507f1f77bcf86cd799439033';
+  const mockDocumentModel = {
+    findById() {
+      return {
+        select() {
+          return Promise.resolve({
+            _id: docId,
+            title: 'Socket Guard Spec',
+            visibility: 'workspace',
+            version: 1,
+            rootBlocks: [],
+            markModified() {},
+            async save() {},
+          });
+        },
+      };
+    },
+  };
+
+  const httpServer = http.createServer();
+  const gateway = attachSyncGateway(httpServer, {
+    DocumentModel: mockDocumentModel,
+    persistDebounceMs: 60_000,
+  });
+
+  await new Promise((resolve) => httpServer.listen(0, resolve));
+  const { port } = httpServer.address();
+  const client = ioClient(`http://127.0.0.1:${port}`, { transports: ['websocket'] });
+
+  try {
+    await new Promise((resolve) => client.once('connect', resolve));
+
+    const invalidJoinErrPromise = new Promise((resolve) => client.once('sync:error', resolve));
+    client.emit('join-document', null);
+    const invalidJoinErr = await invalidJoinErrPromise;
+    assert.equal(invalidJoinErr.error, 'Invalid join payload');
+
+    const initPromise = new Promise((resolve) => client.once('yjs:init', resolve));
+    client.emit('join-document', {
+      docId,
+      user: { userId: '<script>alert(1)</script>', name: '<b>Analyst</b>' },
+    });
+    const initPayload = await initPromise;
+    assert.equal(initPayload.users.length, 1);
+    assert.ok(initPayload.users[0].userId.length > 0);
+    assert.equal(initPayload.users[0].name, 'Analyst');
+
+    // Null payloads on subsequent events must not crash the gateway
+    client.emit('yjs:update', null);
+    client.emit('presence:update', null);
+    client.emit('block:lock', null);
+    client.emit('block:unlock', null);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(gateway.rooms.get(docId)?.sockets.size, 1);
+  } finally {
+    for (const room of gateway.rooms.values()) {
+      if (room.persistTimer) {
+        clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      room.ydoc.destroy();
+    }
+    gateway.rooms.clear();
+    client.disconnect();
+    gateway.io.close();
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
+});

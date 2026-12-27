@@ -9,17 +9,21 @@ const DOMPurify = createDOMPurify(window);
 const CONTROL_CHAR_PATTERN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
-  /\bj[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bv[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|\bdata\s*:\s*(?:text\/(?:html|javascript|xml)|application\/(?:x-)?javascript|application\/(?:xhtml\+)?xml|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
+  /j[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|v[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|data\s*:\s*(?:text\/(?:html|javascript|xml)|application\/(?:x-)?javascript|application\/(?:xhtml\+)?xml|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
 const ENCODED_OR_TAG_OPEN_PATTERN =
-  /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|amp|colon|#0*\d{1,7}|#x0*[0-9a-f]{1,6});?/i;
+  /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|amp|colon|tab|newline|quot|apos|#0*\d{1,7}|#x0*[0-9a-f]{1,6});?/i;
 const DANGEROUS_CODE_XSS_PATTERN =
-  /<\s*\/?\s*(?:script|iframe|object|embed|applet|meta|link|base)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
+  /<\s*\/?\s*(?:script|style|iframe|object|embed|applet|meta|link|base|form|template|noscript)\b[^>]*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[\s\S]*?<\s*\/\s*(?:svg|math)\s*>|<\s*(?:svg|math)\b[^>]*\bon[a-z]+\s*=[^>]*>|(?:on[a-z]+|srcdoc|formaction)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi;
 const SENSITIVE_DOCUMENT_KEYS = new Set([
   'accessKey',
   'accessKeyHash',
   'accessSalt',
   '__v',
 ]);
+const SENSITIVE_DOCUMENT_KEYS_LOWER = new Set(
+  Array.from(SENSITIVE_DOCUMENT_KEYS, (key) => key.toLowerCase())
+);
+const MAX_SANITIZE_PASSES = 8;
 const FORBIDDEN_OBJECT_KEYS = new Set([
   '__proto__',
   'constructor',
@@ -36,8 +40,25 @@ const STRICT_PLAIN_CONFIG = {
   RETURN_DOM_FRAGMENT: true,
 };
 
+function stripUnsafeUris(value) {
+  let current = value;
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass += 1) {
+    const stripped = current.replace(UNSAFE_URI_PATTERN, '');
+    if (stripped === current) break;
+    current = stripped;
+  }
+  return current;
+}
+
+function isSensitiveDocumentKey(key) {
+  return (
+    SENSITIVE_DOCUMENT_KEYS.has(key) ||
+    SENSITIVE_DOCUMENT_KEYS_LOWER.has(String(key).toLowerCase())
+  );
+}
+
 /**
- * Strips HTML/XSS payloads via strict DOMPurify passes, including entity-encoded
+ * Strips HTML/XSS payloads via strict DOMPurify passes, including multi-encoded
  * and unclosed tags (e.g. `&lt;script&gt;`, `&lt;img src=x onerror=alert(1)`)
  * while keeping ordinary comparison prose intact.
  */
@@ -45,7 +66,7 @@ export function sanitizePlainText(value) {
   if (value === undefined || value === null) return '';
   let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
 
-  for (let pass = 0; pass < 4; pass += 1) {
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass += 1) {
     const fragment = DOMPurify.sanitize(current, STRICT_PLAIN_CONFIG);
     const next = (fragment.textContent || '').replace(CONTROL_CHAR_PATTERN, '');
     if (next === current || !ENCODED_OR_TAG_OPEN_PATTERN.test(next)) {
@@ -55,15 +76,20 @@ export function sanitizePlainText(value) {
     current = next;
   }
 
-  return current.replace(UNSAFE_URI_PATTERN, '').replace(CONTROL_CHAR_PATTERN, '');
+  if (/<(?:[a-z!/]|[^>]*>)/i.test(current)) {
+    const finalFragment = DOMPurify.sanitize(current, STRICT_PLAIN_CONFIG);
+    current = (finalFragment.textContent || '').replace(CONTROL_CHAR_PATTERN, '');
+  }
+
+  return stripUnsafeUris(current).replace(CONTROL_CHAR_PATTERN, '');
 }
 
 export function sanitizeCodeText(value) {
   if (value === undefined || value === null) return '';
-  return String(value)
+  const cleaned = String(value)
     .replace(CONTROL_CHAR_PATTERN, '')
-    .replace(DANGEROUS_CODE_XSS_PATTERN, '')
-    .replace(UNSAFE_URI_PATTERN, '');
+    .replace(DANGEROUS_CODE_XSS_PATTERN, '');
+  return stripUnsafeUris(cleaned).replace(CONTROL_CHAR_PATTERN, '');
 }
 
 export function sanitizeAttributes(attributes) {
@@ -73,7 +99,7 @@ export function sanitizeAttributes(attributes) {
   const safeKeysObj = stripDangerousKeys(attributes);
   const cleaned = {};
   for (const [key, val] of Object.entries(safeKeysObj)) {
-    if (SENSITIVE_DOCUMENT_KEYS.has(key)) continue;
+    if (isSensitiveDocumentKey(key)) continue;
     const safeKey = sanitizePlainText(key).trim().slice(0, 64);
     if (!safeKey) continue;
 
@@ -90,7 +116,8 @@ export function sanitizeAttributes(attributes) {
 
 /**
  * Recursively strips private credential fields from plain objects/arrays before
- * serialization or external emission, guarding against circular references.
+ * serialization or external emission, guarding against circular references
+ * while preserving Date and ObjectId instances.
  */
 export function redactSensitiveFields(value, activeAncestors = new WeakSet()) {
   if (Array.isArray(value)) {
@@ -105,6 +132,16 @@ export function redactSensitiveFields(value, activeAncestors = new WeakSet()) {
   if (!value || typeof value !== 'object') {
     return value;
   }
+  if (value instanceof Date) {
+    return new Date(value.getTime());
+  }
+  if (
+    Buffer.isBuffer(value) ||
+    ArrayBuffer.isView(value) ||
+    typeof value.toHexString === 'function'
+  ) {
+    return value;
+  }
   if (activeAncestors.has(value)) {
     return undefined;
   }
@@ -113,7 +150,7 @@ export function redactSensitiveFields(value, activeAncestors = new WeakSet()) {
   try {
     const cleaned = {};
     for (const [key, entry] of Object.entries(value)) {
-      if (SENSITIVE_DOCUMENT_KEYS.has(key) || FORBIDDEN_OBJECT_KEYS.has(key)) {
+      if (isSensitiveDocumentKey(key) || FORBIDDEN_OBJECT_KEYS.has(key)) {
         continue;
       }
       const redacted = redactSensitiveFields(entry, activeAncestors);

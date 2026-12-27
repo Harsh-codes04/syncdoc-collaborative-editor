@@ -23,6 +23,10 @@ const PRESENCE_PALETTE = [
   '#7c3aed',
 ];
 
+function isPlainObjectPayload(value) {
+  return Boolean(value && typeof value === 'object' && !Array.isArray(value));
+}
+
 function pickColor(seed) {
   let hash = 0;
   for (let i = 0; i < seed.length; i += 1) {
@@ -174,6 +178,11 @@ export function attachSyncGateway(httpServer, options = {}) {
 
   io.on('connection', (socket) => {
     socket.on('join-document', async (payload = {}) => {
+      if (!isPlainObjectPayload(payload)) {
+        socket.emit('sync:error', { error: 'Invalid join payload' });
+        return;
+      }
+
       const { docId, accessKey, user } = payload;
       if (typeof docId !== 'string' || !docId.trim()) {
         socket.emit('sync:error', { error: 'Invalid document ID' });
@@ -192,64 +201,71 @@ export function attachSyncGateway(httpServer, options = {}) {
         return;
       }
 
-      const auth = await authorizeDocumentAccess(docId, accessKey, DocumentModel);
+      try {
+        const auth = await authorizeDocumentAccess(docId, accessKey, DocumentModel);
 
-      if (auth.errorStatus) {
-        socket.emit('sync:error', {
-          error: auth.errorMessage,
-          requiresKey: Boolean(auth.requiresKey),
+        if (auth.errorStatus) {
+          socket.emit('sync:error', {
+            error: auth.errorMessage,
+            requiresKey: Boolean(auth.requiresKey),
+          });
+          return;
+        }
+
+        if (socket.data.docId && socket.data.docId !== docId) {
+          await leaveCurrentRoom(socket);
+        }
+
+        const room = await getOrCreateRoom(docId, auth.document);
+        const safeUserObj = isPlainObjectPayload(user) ? user : {};
+        const cleanUserId =
+          typeof safeUserObj.userId === 'string'
+            ? sanitizePlainText(safeUserObj.userId).trim().slice(0, 64)
+            : '';
+        const userId = cleanUserId || socket.id;
+        const displayName =
+          sanitizePlainText(safeUserObj.name).trim().slice(0, 40) || 'Collaborator';
+        const userColor =
+          typeof safeUserObj.color === 'string' && /^#[0-9a-f]{6}$/i.test(safeUserObj.color)
+            ? safeUserObj.color
+            : pickColor(userId);
+
+        socket.data.docId = docId;
+        socket.data.user = {
+          userId,
+          name: displayName,
+          color: userColor,
+        };
+
+        room.sockets.add(socket.id);
+        room.presence.set(socket.id, {
+          socketId: socket.id,
+          userId,
+          name: displayName,
+          color: userColor,
+          activeBlockId: null,
+          selection: null,
         });
-        return;
+
+        socket.join(`doc:${docId}`);
+
+        const stateVector = Y.encodeStateAsUpdate(room.ydoc);
+        socket.emit('yjs:init', {
+          update: Buffer.from(stateVector),
+          version: auth.document.version,
+          visibility: auth.document.visibility,
+          locks: lockManager.getRoomLocks(docId),
+          users: Array.from(room.presence.values()),
+        });
+
+        emitPresence(docId);
+      } catch {
+        socket.emit('sync:error', { error: 'Unable to join document' });
       }
-
-      if (socket.data.docId && socket.data.docId !== docId) {
-        await leaveCurrentRoom(socket);
-      }
-
-      const room = await getOrCreateRoom(docId, auth.document);
-      const userId =
-        typeof user?.userId === 'string' && user.userId.trim()
-          ? sanitizePlainText(user.userId).trim().slice(0, 64)
-          : socket.id;
-      const displayName =
-        sanitizePlainText(user?.name).trim().slice(0, 40) || 'Collaborator';
-      const userColor =
-        typeof user?.color === 'string' && /^#[0-9a-f]{6}$/i.test(user.color)
-          ? user.color
-          : pickColor(userId);
-
-      socket.data.docId = docId;
-      socket.data.user = {
-        userId,
-        name: displayName,
-        color: userColor,
-      };
-
-      room.sockets.add(socket.id);
-      room.presence.set(socket.id, {
-        socketId: socket.id,
-        userId,
-        name: displayName,
-        color: userColor,
-        activeBlockId: null,
-        selection: null,
-      });
-
-      socket.join(`doc:${docId}`);
-
-      const stateVector = Y.encodeStateAsUpdate(room.ydoc);
-      socket.emit('yjs:init', {
-        update: Buffer.from(stateVector),
-        version: auth.document.version,
-        visibility: auth.document.visibility,
-        locks: lockManager.getRoomLocks(docId),
-        users: Array.from(room.presence.values()),
-      });
-
-      emitPresence(docId);
     });
 
     socket.on('yjs:update', (payload = {}) => {
+      if (!isPlainObjectPayload(payload)) return;
       const docId = socket.data.docId;
       if (!docId) return;
       const room = rooms.get(docId);
@@ -302,6 +318,7 @@ export function attachSyncGateway(httpServer, options = {}) {
     });
 
     socket.on('presence:update', (payload = {}) => {
+      if (!isPlainObjectPayload(payload)) return;
       const docId = socket.data.docId;
       if (!docId) return;
       const room = rooms.get(docId);
@@ -348,6 +365,7 @@ export function attachSyncGateway(httpServer, options = {}) {
     });
 
     socket.on('block:lock', (payload = {}) => {
+      if (!isPlainObjectPayload(payload)) return;
       const docId = socket.data.docId;
       const blockId = payload.blockId;
       if (!docId || typeof blockId !== 'string' || !blockId) return;
@@ -371,6 +389,7 @@ export function attachSyncGateway(httpServer, options = {}) {
     });
 
     socket.on('block:unlock', (payload = {}) => {
+      if (!isPlainObjectPayload(payload)) return;
       const docId = socket.data.docId;
       const blockId = payload.blockId;
       if (!docId || typeof blockId !== 'string' || !blockId) return;
