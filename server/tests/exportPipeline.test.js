@@ -416,3 +416,162 @@ test('HTML and PDF exporters keep code captions attached across page breaks and 
   assert.ok(pageWithCaption);
   assert.equal(pageWithCaption.includes('(const keptTogether = true;) Tj'), true);
 });
+
+test('astToHtmlDocument generates Table of Contents with unique anchors for multi-heading specs and omits for single-heading', () => {
+  const singleHeadingDoc = createSampleDocument();
+  const singleHtml = astToHtmlDocument(singleHeadingDoc);
+  assert.equal(singleHtml.includes('class="doc-toc"'), false);
+
+  const multiHeadingDoc = createSampleDocument();
+  multiHeadingDoc.rootBlocks.push(
+    {
+      blockId: uuidv4(),
+      type: 'heading',
+      content: 'System Overview',
+      attributes: { level: 2 },
+      parentId: null,
+      order: 6,
+      children: [],
+    },
+    {
+      blockId: uuidv4(),
+      type: 'heading',
+      content: 'CRDT <script>alert(1)</script> Sync',
+      attributes: { level: 3 },
+      parentId: null,
+      order: 7,
+      children: [],
+    }
+  );
+
+  const multiHtml = astToHtmlDocument(multiHeadingDoc);
+  assert.match(multiHtml, /<nav class="doc-toc" aria-label="Table of contents">/);
+  assert.match(multiHtml, /<li class="toc-item toc-level-1"><a href="#sec-system-overview">System Overview<\/a><\/li>/);
+  assert.match(multiHtml, /<li class="toc-item toc-level-2"><a href="#sec-system-overview-2">System Overview<\/a><\/li>/);
+  assert.match(multiHtml, /<li class="toc-item toc-level-3"><a href="#sec-crdt-sync">CRDT\s+Sync<\/a><\/li>/);
+  assert.match(multiHtml, /<span id="sec-system-overview" class="toc-anchor" aria-hidden="true"><\/span><h1>System Overview<\/h1>/);
+  assert.match(multiHtml, /<span id="sec-system-overview-2" class="toc-anchor" aria-hidden="true"><\/span><h2>System Overview<\/h2>/);
+  assert.equal(multiHtml.includes('<script>'), false);
+});
+
+test('astToPdfBuffer builds hierarchical /Outlines bookmarks with valid xref offsets and keeps wrapped headings together', () => {
+  const listId = uuidv4();
+  const itemId = uuidv4();
+  const nestedListId = uuidv4();
+  const nestedItemId = uuidv4();
+
+  const doc = {
+    title: 'Outline & Pagination Spec',
+    owner: 'Engineer',
+    version: 2,
+    visibility: 'workspace',
+    rootBlocks: [
+      {
+        blockId: uuidv4(),
+        type: 'heading',
+        content: 'Architecture',
+        attributes: { level: 1 },
+        parentId: null,
+        order: 0,
+        children: [],
+      },
+      {
+        blockId: uuidv4(),
+        type: 'heading',
+        content: 'CRDT Layer',
+        attributes: { level: 2 },
+        parentId: null,
+        order: 1,
+        children: [],
+      },
+      {
+        blockId: listId,
+        type: 'list',
+        content: '',
+        attributes: {},
+        parentId: null,
+        order: 2,
+        children: [
+          {
+            blockId: itemId,
+            type: 'list-item',
+            content: 'Top bullet',
+            attributes: {},
+            parentId: listId,
+            order: 0,
+            children: [
+              {
+                blockId: nestedListId,
+                type: 'list',
+                content: '',
+                attributes: {},
+                parentId: itemId,
+                order: 0,
+                children: [
+                  {
+                    blockId: nestedItemId,
+                    type: 'list-item',
+                    content: 'Nested bullet',
+                    attributes: {},
+                    parentId: nestedListId,
+                    order: 0,
+                    children: [],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+  };
+
+  for (let i = 0; i < 29; i += 1) {
+    doc.rootBlocks.push({
+      blockId: uuidv4(),
+      type: 'paragraph',
+      content: `Spacing line ${i + 1}`,
+      attributes: {},
+      parentId: null,
+      order: 3 + i,
+      children: [],
+    });
+  }
+
+  doc.rootBlocks.push({
+    blockId: uuidv4(),
+    type: 'heading',
+    content: 'Wrapped Heading That Must Stay Together Across Any Page Break Boundary',
+    attributes: { level: 1 },
+    parentId: null,
+    order: 32,
+    children: [],
+  });
+
+  const pdfText = astToPdfBuffer(doc).toString('latin1');
+  assert.match(pdfText, /\/Outlines \d+ 0 R \/PageMode \/UseOutlines/);
+  assert.match(pdfText, /\/Type \/Outlines \/First \d+ 0 R \/Last \d+ 0 R \/Count 3/);
+  assert.match(pdfText, /\/Title \(Architecture\) \/Parent \d+ 0 R \/Dest \[7 0 R \/XYZ \d+ \d+ null\]/);
+  assert.match(pdfText, /\/Title \(CRDT Layer\) \/Parent \d+ 0 R \/Dest \[7 0 R \/XYZ \d+ \d+ null\]/);
+  assert.match(pdfText, /\/Title \(Wrapped Heading That Must Stay Together Across Any Page Break Boundary\) \/Parent \d+ 0 R \/Dest \[9 0 R \/XYZ \d+ \d+ null\]/);
+  assert.match(pdfText, /\(\* Top bullet\) Tj/);
+  assert.match(pdfText, /\(- Nested bullet\) Tj/);
+
+  // Verify every object in the xref table points accurately to its `N 0 obj` header.
+  const startXrefMatch = /startxref\n(\d+)\n%%EOF/.exec(pdfText);
+  assert.ok(startXrefMatch);
+  const xrefLines = pdfText.slice(Number(startXrefMatch[1])).split('\n');
+  const sizeMatch = /\/Size (\d+)/.exec(pdfText);
+  assert.ok(sizeMatch);
+  const totalObjects = Number(sizeMatch[1]) - 1;
+  for (let id = 1; id <= totalObjects; id += 1) {
+    const entryOffset = Number(xrefLines[2 + id].slice(0, 10));
+    assert.equal(pdfText.slice(entryOffset, entryOffset + `${id} 0 obj`.length), `${id} 0 obj`);
+  }
+
+  // Wrapped heading lines must all appear on page 2 (stream 2), never split across page 1 and 2.
+  const streams = [...pdfText.matchAll(/stream\n([\s\S]*?)\nendstream/g)].map((m) => m[1]);
+  assert.equal(streams[0].includes('Wrapped Heading'), false);
+  assert.equal(streams[1].includes('Wrapped Heading'), true);
+  assert.equal(streams[1].includes('Boundary'), true);
+});

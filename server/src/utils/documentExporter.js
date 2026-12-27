@@ -29,12 +29,29 @@ export function sanitizeExportFilename(title, extension) {
   return `${base}.${safeExt}`;
 }
 
-function renderHtmlChildren(children, depth) {
-  if (!Array.isArray(children) || children.length === 0) return '';
-  return astNodesToHtml(children, depth + 1);
+function createHeadingAnchorId(text, usedAnchors) {
+  const base = sanitizePlainText(text)
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 48) || 'section';
+  let candidate = `sec-${base}`;
+  let suffix = 2;
+  while (usedAnchors.has(candidate)) {
+    candidate = `sec-${base}-${suffix}`;
+    suffix += 1;
+  }
+  usedAnchors.add(candidate);
+  return candidate;
 }
 
-export function astNodesToHtml(blocks = [], depth = 0) {
+function renderHtmlChildren(children, depth, tocEntries, usedAnchors) {
+  if (!Array.isArray(children) || children.length === 0) return '';
+  return astNodesToHtml(children, depth + 1, tocEntries, usedAnchors);
+}
+
+export function astNodesToHtml(blocks = [], depth = 0, tocEntries = null, usedAnchors = null) {
   if (!Array.isArray(blocks) || blocks.length === 0) return '';
 
   const parts = [];
@@ -44,9 +61,22 @@ export function astNodesToHtml(blocks = [], depth = 0) {
 
     if (node.type === 'heading') {
       const level = [1, 2, 3].includes(node.attributes?.level) ? node.attributes.level : 1;
-      const text = escapeHtml(sanitizePlainText(node.content).trim());
-      const nested = renderHtmlChildren(node.children, depth);
-      parts.push(`<h${level}>${text}</h${level}>`);
+      const cleanText = sanitizePlainText(node.content).trim();
+      const text = escapeHtml(cleanText);
+      const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
+      if (Array.isArray(tocEntries) && usedAnchors) {
+        const anchorId = createHeadingAnchorId(cleanText, usedAnchors);
+        tocEntries.push({
+          id: anchorId,
+          level,
+          text: cleanText || 'Untitled Section',
+        });
+        parts.push(
+          `<span id="${anchorId}" class="toc-anchor" aria-hidden="true"></span><h${level}>${text}</h${level}>`
+        );
+      } else {
+        parts.push(`<h${level}>${text}</h${level}>`);
+      }
       if (nested) {
         parts.push(`<div class="nested-children">${nested}</div>`);
       }
@@ -67,7 +97,7 @@ export function astNodesToHtml(blocks = [], depth = 0) {
 
     if (node.type === 'callout') {
       const text = escapeHtml(sanitizePlainText(node.content).trim());
-      const nested = renderHtmlChildren(node.children, depth);
+      const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       const lead = text || !nested ? `<p class="callout-lead">${text}</p>` : '';
       parts.push(`<aside class="callout" role="note">${lead}${nested}</aside>`);
       continue;
@@ -75,27 +105,27 @@ export function astNodesToHtml(blocks = [], depth = 0) {
 
     if (node.type === 'quote') {
       const text = escapeHtml(sanitizePlainText(node.content).trim());
-      const nested = renderHtmlChildren(node.children, depth);
+      const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       const lead = text || !nested ? `<p>${text}</p>` : '';
       parts.push(`<blockquote>${lead}${nested}</blockquote>`);
       continue;
     }
 
     if (node.type === 'list') {
-      const itemsHtml = renderHtmlChildren(node.children, depth);
+      const itemsHtml = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       parts.push(`<ul>${itemsHtml}</ul>`);
       continue;
     }
 
     if (node.type === 'list-item') {
       const text = escapeHtml(sanitizePlainText(node.content).trim());
-      const nested = renderHtmlChildren(node.children, depth);
+      const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       parts.push(`<li><span>${text}</span>${nested}</li>`);
       continue;
     }
 
     const text = escapeHtml(sanitizePlainText(node.content).trim());
-    const nested = renderHtmlChildren(node.children, depth);
+    const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
     parts.push(`<p>${text}</p>`);
     if (nested) {
       parts.push(`<div class="nested-children">${nested}</div>`);
@@ -103,6 +133,22 @@ export function astNodesToHtml(blocks = [], depth = 0) {
   }
 
   return parts.join('\n');
+}
+
+function renderHtmlToc(tocEntries = []) {
+  if (!Array.isArray(tocEntries) || tocEntries.length < 2) return '';
+  const items = tocEntries
+    .map(
+      (entry) =>
+        `<li class="toc-item toc-level-${entry.level}"><a href="#${entry.id}">${escapeHtml(entry.text)}</a></li>`
+    )
+    .join('\n      ');
+  return `    <nav class="doc-toc" aria-label="Table of contents">
+      <p class="toc-title">Contents</p>
+      <ol class="toc-list">
+      ${items}
+      </ol>
+    </nav>\n`;
 }
 
 export function astToHtmlDocument(document = {}) {
@@ -114,7 +160,9 @@ export function astToHtmlDocument(document = {}) {
   const visibility = document.visibility === 'private' ? 'private' : 'workspace';
   const rootBlocks = Array.isArray(document.rootBlocks) ? document.rootBlocks : [];
   const blockTotal = countBlocks(rootBlocks);
-  const bodyHtml = astNodesToHtml(rootBlocks);
+  const tocEntries = [];
+  const bodyHtml = astNodesToHtml(rootBlocks, 0, tocEntries, new Set());
+  const tocHtml = renderHtmlToc(tocEntries);
   const robotsMeta =
     visibility === 'private'
       ? '\n  <meta name="robots" content="noindex, nofollow" />'
@@ -221,9 +269,35 @@ export function astToHtmlDocument(document = {}) {
       font-size: 0.78rem;
       color: #64748b;
     }
+    .doc-toc {
+      margin: 0 0 2rem;
+      padding: 0.9rem 1.15rem;
+      border: 1px solid #e2e8f0;
+      border-radius: 0.45rem;
+      background: #f8fafc;
+    }
+    .toc-title {
+      margin: 0 0 0.5rem;
+      font-size: 0.75rem;
+      font-weight: 700;
+      letter-spacing: 0.06em;
+      text-transform: uppercase;
+      color: #475569;
+    }
+    .toc-list {
+      margin: 0;
+      padding-left: 1.25rem;
+      font-size: 0.9rem;
+    }
+    .toc-item { margin: 0.25rem 0; }
+    .toc-level-2 { margin-left: 1rem; }
+    .toc-level-3 { margin-left: 2rem; }
+    .toc-item a { color: #1e40af; text-decoration: none; }
+    .toc-item a:hover { text-decoration: underline; }
+    .toc-anchor { display: block; scroll-margin-top: 1.5rem; }
     @media print {
       body { padding: 0; }
-      figure.code-block, aside.callout, blockquote { break-inside: avoid; }
+      figure.code-block, aside.callout, blockquote, .doc-toc { break-inside: avoid; }
     }
   </style>
 </head>
@@ -233,7 +307,7 @@ export function astToHtmlDocument(document = {}) {
       <h1 class="doc-title">${title}</h1>
       <p class="doc-subtitle">Owner: ${owner} &middot; Version ${version} &middot; Visibility: ${visibility}</p>
     </header>
-    <article class="doc-body">
+${tocHtml}    <article class="doc-body">
 ${bodyHtml || '<p>(Empty document)</p>'}
     </article>
     <footer class="doc-footer">SyncDoc AST Export &middot; ${blockTotal} ${blockTotal === 1 ? 'block' : 'blocks'} &middot; Version ${version}</footer>
@@ -356,8 +430,10 @@ function buildPdfLayoutOps(document = {}) {
   const MARGIN_TOP = 56;
   const MARGIN_BOTTOM = 62;
   const CONTENT_WIDTH = PAGE_WIDTH - MARGIN_X * 2;
+  const USABLE_HEIGHT = PAGE_HEIGHT - MARGIN_TOP - MARGIN_BOTTOM;
 
   const pages = [[]];
+  const headings = [];
   let y = PAGE_HEIGHT - MARGIN_TOP;
 
   function ensureSpace(requiredHeight) {
@@ -415,10 +491,20 @@ function buildPdfLayoutOps(document = {}) {
         const size = level === 1 ? 16 : level === 2 ? 13.5 : 11.5;
         const leading = size + 6;
         const maxChars = Math.floor(availWidth / (size * 0.54));
-        const lines = wrapTextLines(sanitizePlainText(node.content).trim(), maxChars);
-        // Keep headings off the very bottom edge of a page.
-        ensureSpace(leading + 18);
+        const cleanHeading = sanitizePlainText(node.content).trim();
+        const lines = wrapTextLines(cleanHeading, maxChars);
+        // Keep the full heading and at least one following line off the bottom edge of a page.
+        ensureSpace(Math.min(lines.length * leading + 22, USABLE_HEIGHT - 16));
         y -= 4;
+        if (cleanHeading) {
+          headings.push({
+            level,
+            title: normalizePdfText(cleanHeading),
+            pageIndex: pages.length - 1,
+            leftX: Math.round(leftX),
+            yTop: Math.min(PAGE_HEIGHT - 24, Math.round(y + size + 4)),
+          });
+        }
         for (const line of lines) {
           drawTextLine(line, { x: leftX, font: 'F2', size, leading });
         }
@@ -470,6 +556,7 @@ function buildPdfLayoutOps(document = {}) {
             calloutText,
             Math.floor((availWidth - 14) / 5.8)
           );
+          ensureSpace(16 + (node.children?.length ? 18 : 0));
           for (const line of lines) {
             ensureSpace(16);
             pushOp(
@@ -498,6 +585,7 @@ function buildPdfLayoutOps(document = {}) {
             quoteText,
             Math.floor((availWidth - 14) / 5.6)
           );
+          ensureSpace(15 + (node.children?.length ? 18 : 0));
           for (const line of lines) {
             ensureSpace(15);
             pushOp(
@@ -532,8 +620,10 @@ function buildPdfLayoutOps(document = {}) {
           sanitizePlainText(node.content).trim(),
           Math.floor((availWidth - 14) / 5.6)
         );
+        ensureSpace(Math.min(lines.length, 2) * 15);
+        const bullet = depth > 0 ? '- ' : '* ';
         lines.forEach((line, idx) => {
-          const prefix = idx === 0 ? '* ' : '  ';
+          const prefix = idx === 0 ? bullet : '  ';
           drawTextLine(`${prefix}${line}`, {
             x: leftX + 4,
             font: 'F1',
@@ -574,15 +664,92 @@ function buildPdfLayoutOps(document = {}) {
     renderBlocks(blocks);
   }
 
-  return appendPdfPageFooters(pages, cleanTitle);
+  return {
+    pageStreams: appendPdfPageFooters(pages, cleanTitle),
+    headings,
+  };
+}
+
+function buildPdfOutlineObjects(headings, outlinesRootId, firstPageId, objects) {
+  if (!Array.isArray(headings) || headings.length === 0) return;
+
+  const rootNode = {
+    id: outlinesRootId,
+    level: 0,
+    children: [],
+  };
+  const stack = [rootNode];
+
+  headings.forEach((heading, idx) => {
+    const item = {
+      id: outlinesRootId + 1 + idx,
+      level: heading.level,
+      title: heading.title,
+      pageId: firstPageId + heading.pageIndex * 2,
+      leftX: heading.leftX,
+      yTop: heading.yTop,
+      parentId: outlinesRootId,
+      prevId: null,
+      nextId: null,
+      children: [],
+      descendantCount: 0,
+    };
+
+    while (stack.length > 1 && stack[stack.length - 1].level >= item.level) {
+      stack.pop();
+    }
+    const parent = stack[stack.length - 1];
+    item.parentId = parent.id;
+    parent.children.push(item);
+    stack.push(item);
+  });
+
+  function linkAndCount(node) {
+    let total = 0;
+    node.children.forEach((child, idx) => {
+      child.prevId = idx > 0 ? node.children[idx - 1].id : null;
+      child.nextId = idx < node.children.length - 1 ? node.children[idx + 1].id : null;
+      total += 1 + linkAndCount(child);
+    });
+    node.descendantCount = total;
+    return total;
+  }
+
+  const totalOutlines = linkAndCount(rootNode);
+  objects.set(
+    outlinesRootId,
+    `<< /Type /Outlines /First ${rootNode.children[0].id} 0 R /Last ${rootNode.children[rootNode.children.length - 1].id} 0 R /Count ${totalOutlines} >>`
+  );
+
+  function serializeItems(node) {
+    for (const child of node.children) {
+      const parts = [
+        `/Title (${escapePdfString(child.title)})`,
+        `/Parent ${child.parentId} 0 R`,
+        `/Dest [${child.pageId} 0 R /XYZ ${child.leftX} ${child.yTop} null]`,
+      ];
+      if (child.prevId !== null) parts.push(`/Prev ${child.prevId} 0 R`);
+      if (child.nextId !== null) parts.push(`/Next ${child.nextId} 0 R`);
+      if (child.children.length > 0) {
+        parts.push(`/First ${child.children[0].id} 0 R`);
+        parts.push(`/Last ${child.children[child.children.length - 1].id} 0 R`);
+        parts.push(`/Count ${child.descendantCount}`);
+      }
+      objects.set(child.id, `<< ${parts.join(' ')} >>`);
+      serializeItems(child);
+    }
+  }
+
+  serializeItems(rootNode);
 }
 
 export function astToPdfBuffer(document = {}) {
-  const pageStreams = buildPdfLayoutOps(document);
+  const { pageStreams, headings } = buildPdfLayoutOps(document);
 
   // PDF object IDs:
   // 1: Catalog, 2: Pages, 3..6: Standard Type1 Fonts,
-  // 7..6+2*N: Page/Content pairs, last object: Document Info dictionary
+  // 7..6+2*N: Page/Content pairs, infoId: Document Info dictionary,
+  // optional outlinesRootId..maxId: PDF /Outlines bookmark tree
   const objects = new Map();
   const pageCount = pageStreams.length;
   const firstPageId = 7;
@@ -607,6 +774,8 @@ export function astToPdfBuffer(document = {}) {
   }
 
   const infoId = firstPageId + pageCount * 2;
+  const hasOutlines = headings.length > 0;
+  const outlinesRootId = infoId + 1;
   const safeTitle = normalizePdfText(
     sanitizePlainText(document.title).trim() || 'Untitled Technical Spec'
   );
@@ -614,7 +783,12 @@ export function astToPdfBuffer(document = {}) {
     sanitizePlainText(document.owner).trim() || 'Anonymous'
   );
 
-  objects.set(1, '<< /Type /Catalog /Pages 2 0 R >>');
+  objects.set(
+    1,
+    hasOutlines
+      ? `<< /Type /Catalog /Pages 2 0 R /Outlines ${outlinesRootId} 0 R /PageMode /UseOutlines >>`
+      : '<< /Type /Catalog /Pages 2 0 R >>'
+  );
   objects.set(2, `<< /Type /Pages /Kids [${pageKids.join(' ')}] /Count ${pageCount} >>`);
   objects.set(3, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
   objects.set(4, '<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
@@ -625,7 +799,11 @@ export function astToPdfBuffer(document = {}) {
     `<< /Title (${escapePdfString(safeTitle)}) /Author (${escapePdfString(safeAuthor)}) /Subject (SyncDoc AST Technical Specification) /Creator (SyncDoc AST Engine) /Producer (SyncDoc PDF 1.4 Pipeline) >>`
   );
 
-  const maxId = infoId;
+  if (hasOutlines) {
+    buildPdfOutlineObjects(headings, outlinesRootId, firstPageId, objects);
+  }
+
+  const maxId = hasOutlines ? outlinesRootId + headings.length : infoId;
   const chunks = ['%PDF-1.4\n'];
   let offset = Buffer.byteLength(chunks[0], 'latin1');
   const offsets = [0];
