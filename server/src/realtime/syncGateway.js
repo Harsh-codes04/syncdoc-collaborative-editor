@@ -39,7 +39,38 @@ export function attachSyncGateway(httpServer, options = {}) {
   const persistDebounceMs = options.persistDebounceMs ?? 600;
   const DocumentModel = options.DocumentModel || Document;
   const lockManager = new BlockLockManager(options.lockTtlMs ?? 30_000);
+  const maxFailedAuthAttempts = options.maxFailedAuthAttempts ?? 10;
+  const authWindowMs = options.authWindowMs ?? 15 * 60 * 1000;
+  const failedAuthAttempts = new Map();
   const rooms = new Map();
+
+  function getAuthThrottleKey(socket, docId) {
+    const addr = socket.handshake?.address || socket.id;
+    return `${addr}:${docId}`;
+  }
+
+  function pruneFailedAuthWindow(key, now = Date.now()) {
+    const timestamps = failedAuthAttempts.get(key);
+    if (!timestamps) return [];
+    const cutoff = now - authWindowMs;
+    const recent = timestamps.filter((ts) => ts > cutoff);
+    if (recent.length === 0) {
+      failedAuthAttempts.delete(key);
+    } else if (recent.length !== timestamps.length) {
+      failedAuthAttempts.set(key, recent);
+    }
+    return recent;
+  }
+
+  function isSocketAuthRateLimited(key) {
+    return pruneFailedAuthWindow(key).length >= maxFailedAuthAttempts;
+  }
+
+  function recordFailedSocketAuth(key) {
+    const recent = pruneFailedAuthWindow(key);
+    recent.push(Date.now());
+    failedAuthAttempts.set(key, recent);
+  }
 
   const io = new Server(httpServer, {
     cors: {
@@ -201,15 +232,32 @@ export function attachSyncGateway(httpServer, options = {}) {
         return;
       }
 
+      const hasProvidedKey = typeof accessKey === 'string' && accessKey.trim().length > 0;
+      const authThrottleKey = getAuthThrottleKey(socket, docId.trim());
+      if (hasProvidedKey && isSocketAuthRateLimited(authThrottleKey)) {
+        socket.emit('sync:error', {
+          error: 'Too many access attempts. Please try again later.',
+          requiresKey: true,
+        });
+        return;
+      }
+
       try {
         const auth = await authorizeDocumentAccess(docId, accessKey, DocumentModel);
 
         if (auth.errorStatus) {
+          if (auth.requiresKey && hasProvidedKey) {
+            recordFailedSocketAuth(authThrottleKey);
+          }
           socket.emit('sync:error', {
             error: auth.errorMessage,
             requiresKey: Boolean(auth.requiresKey),
           });
           return;
+        }
+
+        if (hasProvidedKey) {
+          failedAuthAttempts.delete(authThrottleKey);
         }
 
         if (socket.data.docId && socket.data.docId !== docId) {

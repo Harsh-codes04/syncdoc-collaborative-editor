@@ -8,16 +8,19 @@ import {
   deleteDocument,
   exportDocument,
 } from '../controllers/documentController.js';
-import { authRateLimiter } from '../middleware/security.js';
+import {
+  authRateLimiter,
+  guardAccessKeyHeaderRateLimit,
+} from '../middleware/security.js';
 
 const router = Router();
 
 router.post('/', createDocument);
 router.get('/', listDocuments);
-router.get('/:id/export', exportDocument);
-router.get('/:id', getDocumentById);
+router.get('/:id/export', guardAccessKeyHeaderRateLimit, exportDocument);
+router.get('/:id', guardAccessKeyHeaderRateLimit, getDocumentById);
 router.post('/:id/unlock', authRateLimiter, unlockDocument);
-router.put('/:id', updateDocument);
-router.delete('/:id', deleteDocument);
+router.put('/:id', guardAccessKeyHeaderRateLimit, updateDocument);
+router.delete('/:id', guardAccessKeyHeaderRateLimit, deleteDocument);
 
 export default router;

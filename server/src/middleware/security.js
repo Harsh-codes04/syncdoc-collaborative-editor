@@ -79,3 +79,18 @@ export const authRateLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: 'Too many access attempts. Please try again later.' },
 });
+
+/**
+ * Applies strict auth rate limiting whenever an endpoint receives an
+ * `x-doc-access-key` header, preventing key brute-forcing outside `/unlock`.
+ */
+export function guardAccessKeyHeaderRateLimit(req, res, next) {
+  const headerValue =
+    typeof req.get === 'function'
+      ? req.get('x-doc-access-key')
+      : req.headers?.['x-doc-access-key'];
+  if (typeof headerValue === 'string' && headerValue.trim() !== '') {
+    return authRateLimiter(req, res, next);
+  }
+  return next();
+}

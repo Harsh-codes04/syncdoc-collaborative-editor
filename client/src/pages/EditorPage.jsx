@@ -149,6 +149,21 @@ export default function EditorPage() {
     };
   }, [title, requiresUnlock]);
 
+  const lockAndScrubDocumentState = useCallback((message = '') => {
+    setTitle('');
+    rootBlocksRef.current = [];
+    setRootBlocks([]);
+    activeSelectionRef.current = null;
+    setActiveSelection(null);
+    preferredColumnRef.current = null;
+    setIsDirty(false);
+    setSaving(false);
+    setStatusMessage('');
+    setExportMenuOpen(false);
+    setRequiresUnlock(true);
+    setError(message);
+  }, []);
+
   useEffect(() => {
     let active = true;
 
@@ -167,8 +182,7 @@ export default function EditorPage() {
       } catch (err) {
         if (!active) return;
         if (err.requiresKey || err.status === 403) {
-          setRequiresUnlock(true);
-          setError('');
+          lockAndScrubDocumentState('');
         } else {
           setError(err.message || 'Failed to load document');
         }
@@ -183,7 +197,7 @@ export default function EditorPage() {
     return () => {
       active = false;
     };
-  }, [id]);
+  }, [id, lockAndScrubDocumentState]);
 
   const handleRemoteSync = useCallback((remoteAst, remoteVersion) => {
     if (!remoteAst) return;
@@ -210,10 +224,17 @@ export default function EditorPage() {
     }
   }, []);
 
-  const handleSyncError = useCallback((message) => {
-    setError(message);
-    setSaving(false);
-  }, []);
+  const handleSyncError = useCallback(
+    (message, meta = {}) => {
+      if (meta?.requiresKey) {
+        lockAndScrubDocumentState(message || 'Access key required to view this document');
+        return;
+      }
+      setError(message);
+      setSaving(false);
+    },
+    [lockAndScrubDocumentState]
+  );
 
   const {
     currentUserId,
@@ -282,11 +303,15 @@ export default function EditorPage() {
       setIsDirty(false);
       setStatusMessage(`Saved v${updated.version}`);
     } catch (err) {
-      setError(err.message || 'Failed to save AST changes');
+      if (err.requiresKey || err.status === 403) {
+        lockAndScrubDocumentState(err.message || 'Access key required');
+      } else {
+        setError(err.message || 'Failed to save AST changes');
+      }
     } finally {
       setSaving(false);
     }
-  }, [id, title, rootBlocks, connectionStatus, flushToServer]);
+  }, [id, title, rootBlocks, connectionStatus, flushToServer, lockAndScrubDocumentState]);
 
   useEffect(() => {
     function onKeyDown(e) {
@@ -599,7 +624,7 @@ export default function EditorPage() {
       setStatusMessage(`Exported ${result.filename}`);
     } catch (err) {
       if (err.requiresKey || err.status === 403) {
-        setRequiresUnlock(true);
+        lockAndScrubDocumentState(err.message || 'Access key required');
       } else {
         setError(err.message || `Failed to export ${format.toUpperCase()}`);
       }

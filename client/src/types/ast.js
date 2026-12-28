@@ -40,7 +40,7 @@ export const CODE_LANGUAGES = [
 const CONTROL_CHAR_PATTERN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
-  /j[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|v[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|data\s*:\s*(?:text\/(?:html|javascript|xml)|application\/(?:x-)?javascript|application\/(?:xhtml\+)?xml|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
+  /j[\t\r\n]*a[\t\r\n]*v[\t\r\n]*a[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|v[\t\r\n]*b[\t\r\n]*s[\t\r\n]*c[\t\r\n]*r[\t\r\n]*i[\t\r\n]*p[\t\r\n]*t\s*:|d[\t\r\n]*a[\t\r\n]*t[\t\r\n]*a\s*:\s*(?:text\/(?:html|javascript|ecmascript|vbscript|xml|xsl)|application\/(?:(?:x-)?(?:javascript|ecmascript)|(?:xhtml\+)?xml)|image\/svg\+xml)(?:;[^\s,]*)?\s*[,:]?/gi;
 const ENCODED_OR_TAG_OPEN_PATTERN =
   /<(?:[a-z!/]|[^>]*>)|&(?:lt|gt|amp|colon|tab|newline|quot|apos|#0*\d{1,7}|#x0*[0-9a-f]{1,6});?/i;
 const FALLBACK_DANGEROUS_HTML_PATTERN =
@@ -103,12 +103,17 @@ export function sanitizeClientText(value) {
   let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
 
   if (typeof window !== 'undefined' && typeof DOMPurify?.sanitize === 'function') {
+    const strictPlainConfig = {
+      ALLOWED_TAGS: [],
+      ALLOWED_ATTR: [],
+      ALLOW_DATA_ATTR: false,
+      ALLOW_ARIA_ATTR: false,
+      ALLOW_UNKNOWN_PROTOCOLS: false,
+      KEEP_CONTENT: true,
+      RETURN_DOM_FRAGMENT: true,
+    };
     for (let pass = 0; pass < MAX_CLIENT_SANITIZE_PASSES; pass += 1) {
-      const frag = DOMPurify.sanitize(current, {
-        ALLOWED_TAGS: [],
-        ALLOWED_ATTR: [],
-        RETURN_DOM_FRAGMENT: true,
-      });
+      const frag = DOMPurify.sanitize(current, strictPlainConfig);
       const next = (frag.textContent || '').replace(CONTROL_CHAR_PATTERN, '');
       if (next === current || !ENCODED_OR_TAG_OPEN_PATTERN.test(next)) {
         current = next;
@@ -117,11 +122,7 @@ export function sanitizeClientText(value) {
       current = next;
     }
     if (/<(?:[a-z!/]|[^>]*>)/i.test(current)) {
-      const finalFrag = DOMPurify.sanitize(current, {
-        ALLOWED_TAGS: [],
-        ALLOWED_ATTR: [],
-        RETURN_DOM_FRAGMENT: true,
-      });
+      const finalFrag = DOMPurify.sanitize(current, strictPlainConfig);
       current = (finalFrag.textContent || '').replace(CONTROL_CHAR_PATTERN, '');
     }
     return stripUnsafeUrisClient(current).replace(CONTROL_CHAR_PATTERN, '');

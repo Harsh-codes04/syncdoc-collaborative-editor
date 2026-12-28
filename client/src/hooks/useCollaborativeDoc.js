@@ -146,7 +146,9 @@ export function useCollaborativeDoc({
       if (payload?.requiresKey) {
         clearStoredAccessKey(docId);
       }
-      onErrorRef.current?.(payload?.error || 'Synchronization error');
+      onErrorRef.current?.(payload?.error || 'Synchronization error', {
+        requiresKey: Boolean(payload?.requiresKey),
+      });
     });
 
     socket.on('disconnect', () => {

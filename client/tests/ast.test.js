@@ -189,4 +189,10 @@ test('client XSS sanitizers strip dangerous tags, entity-decoded scripts, unsafe
     ),
     'body{}x()const items: Array<string> = [];'
   );
+  assert.equal(
+    sanitizeClientText(
+      'data:text/ecmascript,evil() data:application/ecmascript,x() data:text/vbscript,msg() data:text/xsl,y() d\ta\tt\ta:text/html,<script>z()</script>ok'
+    ),
+    'evil() x() msg() y() ok'
+  );
 });

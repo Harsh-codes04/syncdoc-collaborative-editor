@@ -11,7 +11,12 @@ import {
   populateYDocFromAst,
   sanitizeYDocAst,
 } from '../src/realtime/yjsAstBridge.js';
-import { hasDangerousKey, sanitizeRequestInputs, stripDangerousKeys } from '../src/middleware/security.js';
+import {
+  guardAccessKeyHeaderRateLimit,
+  hasDangerousKey,
+  sanitizeRequestInputs,
+  stripDangerousKeys,
+} from '../src/middleware/security.js';
 import { applyPrivateResponseHeaders, unlockDocument } from '../src/controllers/documentController.js';
 import {
   hashAccessKey,
@@ -733,6 +738,158 @@ test('attachSyncGateway rejects null socket payloads cleanly and falls back when
     client.emit('block:unlock', null);
     await new Promise((resolve) => setTimeout(resolve, 30));
     assert.equal(gateway.rooms.get(docId)?.sockets.size, 1);
+  } finally {
+    for (const room of gateway.rooms.values()) {
+      if (room.persistTimer) {
+        clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      room.ydoc.destroy();
+    }
+    gateway.rooms.clear();
+    client.disconnect();
+    gateway.io.close();
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
+});
+
+test('sanitizer strips ecmascript/vbscript/xsl and tab-split data URIs, and guardAccessKeyHeaderRateLimit throttles key headers', async () => {
+  assert.equal(
+    sanitizePlainText(
+      'data:text/ecmascript,evil() data:application/ecmascript,x() data:text/vbscript,msg() data:text/xsl,y() d\ta\tt\ta:text/html,<script>z()</script>ok'
+    ),
+    'evil() x() msg() y() ok'
+  );
+
+  // Without x-doc-access-key, guardAccessKeyHeaderRateLimit passes through without invoking authRateLimiter.
+  const noKeyHeaders = {};
+  let nextCount = 0;
+  await new Promise((resolve) => {
+    guardAccessKeyHeaderRateLimit(
+      {
+        headers: {},
+        get: () => undefined,
+      },
+      {
+        setHeader(k, v) {
+          noKeyHeaders[k] = v;
+        },
+      },
+      () => {
+        nextCount += 1;
+        resolve();
+      }
+    );
+  });
+  assert.equal(nextCount, 1);
+  assert.equal(noKeyHeaders['RateLimit-Policy'], undefined);
+
+  // With x-doc-access-key, guardAccessKeyHeaderRateLimit invokes authRateLimiter and attaches RateLimit headers.
+  const keyedHeaders = {};
+  await new Promise((resolve) => {
+    guardAccessKeyHeaderRateLimit(
+      {
+        ip: '198.51.100.42',
+        app: { get: () => false },
+        headers: { 'x-doc-access-key': 'candidate-key' },
+        get: (name) => (name.toLowerCase() === 'x-doc-access-key' ? 'candidate-key' : undefined),
+      },
+      {
+        setHeader(k, v) {
+          keyedHeaders[k] = v;
+        },
+        status() {
+          return this;
+        },
+        send() {
+          resolve();
+        },
+        json() {
+          resolve();
+        },
+      },
+      () => {
+        nextCount += 1;
+        resolve();
+      }
+    );
+  });
+  assert.equal(nextCount, 2);
+  assert.ok(keyedHeaders['RateLimit-Policy']);
+});
+
+test('attachSyncGateway throttles repeated failed private access-key attempts on join-document', async () => {
+  const docId = '507f1f77bcf86cd799439044';
+  const { salt, hash } = hashAccessKey('correct-private-key');
+  const mockDocumentModel = {
+    findById() {
+      return {
+        select() {
+          return Promise.resolve({
+            _id: docId,
+            title: 'Private Throttled Spec',
+            visibility: 'private',
+            accessSalt: salt,
+            accessKeyHash: hash,
+            version: 1,
+            rootBlocks: [],
+            markModified() {},
+            async save() {},
+          });
+        },
+      };
+    },
+  };
+
+  const httpServer = http.createServer();
+  const gateway = attachSyncGateway(httpServer, {
+    DocumentModel: mockDocumentModel,
+    persistDebounceMs: 60_000,
+    maxFailedAuthAttempts: 2,
+    authWindowMs: 60_000,
+  });
+
+  await new Promise((resolve) => httpServer.listen(0, resolve));
+  const { port } = httpServer.address();
+  const client = ioClient(`http://127.0.0.1:${port}`, { transports: ['websocket'] });
+
+  try {
+    await new Promise((resolve) => client.once('connect', resolve));
+
+    const attemptJoin = (accessKey) =>
+      new Promise((resolve) => {
+        const onErr = (err) => {
+          client.off('yjs:init', onInit);
+          resolve({ ok: false, err });
+        };
+        const onInit = (init) => {
+          client.off('sync:error', onErr);
+          resolve({ ok: true, init });
+        };
+        client.once('sync:error', onErr);
+        client.once('yjs:init', onInit);
+        client.emit('join-document', {
+          docId,
+          accessKey,
+          user: { userId: 'u-brute', name: 'Tester' },
+        });
+      });
+
+    const first = await attemptJoin('wrong-1');
+    assert.equal(first.ok, false);
+    assert.equal(first.err.requiresKey, true);
+    assert.match(first.err.error, /Access denied/);
+
+    const second = await attemptJoin('wrong-2');
+    assert.equal(second.ok, false);
+    assert.equal(second.err.requiresKey, true);
+    assert.match(second.err.error, /Access denied/);
+
+    // Third attempt (even with a candidate key) is blocked by the socket auth throttle.
+    const third = await attemptJoin('correct-private-key');
+    assert.equal(third.ok, false);
+    assert.equal(third.err.requiresKey, true);
+    assert.equal(third.err.error, 'Too many access attempts. Please try again later.');
   } finally {
     for (const room of gateway.rooms.values()) {
       if (room.persistTimer) {
