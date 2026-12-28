@@ -200,11 +200,15 @@ function BlockRenderer({
   }
 
   function getTextareaProps(ariaLabel) {
+    const accessibleLabel = isLockedByOther
+      ? `${ariaLabel} (locked by ${lockInfo.name})`
+      : ariaLabel;
     return {
       ref: textareaRef,
       readOnly: isLockedByOther,
+      'aria-readonly': isLockedByOther || undefined,
       value: node.content,
-      'aria-label': ariaLabel,
+      'aria-label': accessibleLabel,
       onFocus: handleFieldFocus,
       onBlur: handleFieldBlur,
       onPointerDown: () => {
@@ -497,7 +501,10 @@ function BlockRenderer({
           </span>
 
           {isActiveBlock && (
-            <span className="font-technical rounded-[2px] border border-pine-line bg-pine-wash px-1.5 py-px text-[0.6875rem] font-medium text-pine">
+            <span
+              title="Active cursor position in AST block"
+              className="font-technical rounded-[2px] border border-pine-line bg-pine-wash px-1.5 py-px text-[0.6875rem] font-medium text-pine"
+            >
               {activeSelection.isCollapsed
                 ? `Ln ${activeSelection.line}:${activeSelection.column}`
                 : `[${activeSelection.start}..${activeSelection.end}]`}

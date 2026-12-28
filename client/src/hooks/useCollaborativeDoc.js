@@ -13,7 +13,31 @@ import {
   insertBlockAfterInYDoc,
 } from '../types/yjsAstBridge.js';
 
-const SOCKET_URL = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+const SOCKET_URL = (import.meta.env?.VITE_API_URL || '').replace(/\/$/, '');
+
+export const MAX_DISPLAY_NAME_LENGTH = 40;
+
+/**
+ * Sanitizes an in-progress collaborator display name without trimming spaces
+ * so users can clear the field or type multi-word names naturally.
+ */
+export function sanitizeDisplayNameDraft(rawName, maxLength = MAX_DISPLAY_NAME_LENGTH) {
+  return sanitizeClientText(rawName).slice(0, maxLength);
+}
+
+/**
+ * Normalizes a collaborator display name on commit/blur, falling back when blank.
+ */
+export function finalizeDisplayName(
+  rawName,
+  fallbackName = 'Engineer',
+  maxLength = MAX_DISPLAY_NAME_LENGTH
+) {
+  const trimmed = sanitizeDisplayNameDraft(rawName, maxLength).trim();
+  if (trimmed) return trimmed;
+  const cleanFallback = sanitizeDisplayNameDraft(fallbackName, maxLength).trim();
+  return cleanFallback || 'Engineer';
+}
 
 function getOrCreateSessionIdentity() {
   if (typeof sessionStorage === 'undefined') {
@@ -46,6 +70,8 @@ export function useCollaborativeDoc({
   onError,
 }) {
   const identityRef = useRef(getOrCreateSessionIdentity());
+  const defaultNameRef = useRef(identityRef.current.name);
+  const lastCommittedNameRef = useRef(identityRef.current.name);
   const [displayName, setDisplayName] = useState(identityRef.current.name);
   const [connectionStatus, setConnectionStatus] = useState('connecting');
   const [collaborators, setCollaborators] = useState([]);
@@ -169,16 +195,38 @@ export function useCollaborativeDoc({
   }, [docId, enabled]);
 
   const updateDisplayName = useCallback((nextName) => {
-    const clean = sanitizeClientText(nextName).trim().slice(0, 40);
-    if (!clean) return;
-    identityRef.current.name = clean;
-    setDisplayName(clean);
+    const draft = sanitizeDisplayNameDraft(nextName);
+    setDisplayName(draft);
+
+    const committed = draft.trim();
+    if (!committed) return;
+
+    identityRef.current.name = committed;
+    lastCommittedNameRef.current = committed;
     if (typeof sessionStorage !== 'undefined') {
-      sessionStorage.setItem('syncdoc_display_name', clean);
+      sessionStorage.setItem('syncdoc_display_name', committed);
     }
     if (socketRef.current?.connected) {
-      socketRef.current.emit('presence:update', { name: clean });
+      socketRef.current.emit('presence:update', { name: committed });
     }
+  }, []);
+
+  const commitDisplayName = useCallback(() => {
+    setDisplayName((currentDraft) => {
+      const normalized = finalizeDisplayName(
+        currentDraft,
+        lastCommittedNameRef.current || defaultNameRef.current
+      );
+      identityRef.current.name = normalized;
+      lastCommittedNameRef.current = normalized;
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('syncdoc_display_name', normalized);
+      }
+      if (socketRef.current?.connected) {
+        socketRef.current.emit('presence:update', { name: normalized });
+      }
+      return normalized;
+    });
   }, []);
 
   const requestBlockLock = useCallback((blockId) => {
@@ -274,6 +322,7 @@ export function useCollaborativeDoc({
     currentUserId: identityRef.current.userId,
     displayName,
     updateDisplayName,
+    commitDisplayName,
     connectionStatus,
     collaborators,
     locks,

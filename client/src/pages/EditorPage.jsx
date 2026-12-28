@@ -120,12 +120,15 @@ export default function EditorPage() {
   const [activeSelection, setActiveSelection] = useState(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState('');
+  const [srAnnouncement, setSrAnnouncement] = useState('');
 
   const exportTriggerId = useId();
   const exportMenuId = useId();
+  const outlinePanelId = useId();
   const newlyCreatedIdRef = useRef(null);
   const rootBlocksRef = useRef(rootBlocks);
   const activeSelectionRef = useRef(activeSelection);
+  const syncPresenceSelectionRef = useRef(null);
   const preferredColumnRef = useRef(null);
   const preservingPreferredColumnRef = useRef(false);
   const blockInputRefs = useRef(new Map());
@@ -206,9 +209,21 @@ export default function EditorPage() {
     const nextBlocks = reconcileAstWithPrev(prevBlocks, remoteAst.rootBlocks || []);
     rootBlocksRef.current = nextBlocks;
     setRootBlocks(nextBlocks);
-    setActiveSelection((prevSel) =>
-      reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks)
-    );
+    const prevSel = activeSelectionRef.current;
+    const nextSel = reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks);
+    activeSelectionRef.current = nextSel;
+    setActiveSelection(nextSel);
+    if (
+      prevSel &&
+      (!nextSel ||
+        nextSel.blockId !== prevSel.blockId ||
+        nextSel.start !== prevSel.start ||
+        nextSel.end !== prevSel.end ||
+        nextSel.line !== prevSel.line ||
+        nextSel.column !== prevSel.column)
+    ) {
+      syncPresenceSelectionRef.current?.(nextSel);
+    }
     if (typeof remoteVersion === 'number') {
       setVersion(remoteVersion);
     }
@@ -240,6 +255,7 @@ export default function EditorPage() {
     currentUserId,
     displayName,
     updateDisplayName,
+    commitDisplayName,
     connectionStatus,
     collaborators,
     locks,
@@ -261,6 +277,8 @@ export default function EditorPage() {
     onPersisted: handlePersisted,
     onError: handleSyncError,
   });
+
+  syncPresenceSelectionRef.current = syncPresenceSelection;
 
   async function handleUnlockSubmit(e) {
     e.preventDefault();
@@ -468,6 +486,7 @@ export default function EditorPage() {
       setRootBlocks(nextBlocks);
       setIsDirty(true);
       setStatusMessage('');
+      setSrAnnouncement(`Added ${newType} block`);
     },
     [syncLocalInsertAfter]
   );
@@ -482,6 +501,7 @@ export default function EditorPage() {
       setRootBlocks(nextBlocks);
       setIsDirty(true);
       setStatusMessage('');
+      setSrAnnouncement(`Nested ${newType} block added`);
     },
     [syncLocalAppendChild]
   );
@@ -522,6 +542,7 @@ export default function EditorPage() {
       }
       setIsDirty(true);
       setStatusMessage('');
+      setSrAnnouncement('Deleted block');
     },
     [focusBlockAtOffset, syncLocalDelete, syncPresenceSelection]
   );
@@ -535,6 +556,7 @@ export default function EditorPage() {
     setRootBlocks(nextBlocks);
     setIsDirty(true);
     setStatusMessage('');
+    setSrAnnouncement(`Added ${type} block`);
   }
 
   useEffect(() => {
@@ -839,6 +861,7 @@ export default function EditorPage() {
               type="text"
               value={displayName}
               onChange={(e) => updateDisplayName(e.target.value)}
+              onBlur={commitDisplayName}
               maxLength={40}
               aria-label="Collaborator display name"
               className="font-technical w-28 border-0 border-b border-rule-strong bg-transparent px-1 py-1 text-[0.75rem] text-ink hover:border-pine focus:border-pine"
@@ -863,8 +886,16 @@ export default function EditorPage() {
 
             <button
               type="button"
-              onClick={() => setShowOutline((prev) => !prev)}
+              onClick={() =>
+                setShowOutline((prev) => {
+                  const next = !prev;
+                  setSrAnnouncement(next ? 'AST outline opened' : 'AST outline closed');
+                  return next;
+                })
+              }
               aria-pressed={showOutline}
+              aria-expanded={showOutline}
+              aria-controls={showOutline ? outlinePanelId : undefined}
               className={`inline-flex items-center gap-1.5 rounded-[3px] border px-2.5 py-1 text-[0.75rem] font-medium transition-colors ${
                 showOutline
                   ? 'border-pine bg-pine-wash text-pine'
@@ -948,6 +979,9 @@ export default function EditorPage() {
 
       <main id="editor-main" tabIndex={-1} className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-10">
         <h1 className="visually-hidden">{title || 'Document AST Editor'}</h1>
+        <div role="status" aria-live="polite" className="visually-hidden">
+          {srAnnouncement}
+        </div>
 
         {lockNotice && (
           <div
@@ -1089,6 +1123,7 @@ export default function EditorPage() {
 
             {showOutline && (
               <aside
+                id={outlinePanelId}
                 aria-label="AST structure outline"
                 className="spec-sheet w-full shrink-0 rounded-[3px] lg:sticky lg:top-[4.25rem] lg:w-64"
               >
@@ -1120,6 +1155,9 @@ export default function EditorPage() {
                               resolved.blockId,
                               resolved.offset,
                               resolved.offset
+                            );
+                            setSrAnnouncement(
+                              `Focused ${node.type} block at path ${formatAstPathLabel(resolved.pathIndices)}`
                             );
                           }
                         }}
