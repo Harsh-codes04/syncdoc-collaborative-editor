@@ -18,6 +18,7 @@ import {
 import BlockRenderer from '../components/BlockRenderer.jsx';
 import {
   EXPORT_FORMAT_META,
+  clearStoredAccessKey,
   exportDocumentFile,
   fetchDocumentById,
   triggerBlobDownload,
@@ -166,6 +167,11 @@ export default function EditorPage() {
     setRequiresUnlock(true);
     setError(message);
   }, []);
+
+  const handleLockPrivateSpec = useCallback(() => {
+    clearStoredAccessKey(id);
+    lockAndScrubDocumentState('');
+  }, [id, lockAndScrubDocumentState]);
 
   useEffect(() => {
     let active = true;
@@ -795,10 +801,23 @@ export default function EditorPage() {
 
           <div className="flex flex-wrap items-center gap-2">
             {visibility === 'private' && (
-              <span className="font-technical inline-flex items-center gap-1 rounded-[2px] border border-pine-line bg-pine-wash px-1.5 py-0.5 text-[0.6875rem] uppercase tracking-[0.06em] text-pine">
-                <Lock className="h-3 w-3" aria-hidden="true" />
-                <span>Private</span>
-              </span>
+              <>
+                <span className="font-technical inline-flex items-center gap-1 rounded-[2px] border border-pine-line bg-pine-wash px-1.5 py-0.5 text-[0.6875rem] uppercase tracking-[0.06em] text-pine">
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  <span>Private</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleLockPrivateSpec}
+                  disabled={loading}
+                  title="Clear stored access key and lock specification"
+                  aria-label="Lock private specification"
+                  className="font-technical inline-flex items-center gap-1 rounded-[3px] border border-pine-line bg-sheet px-2 py-1 text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-pine hover:border-pine hover:bg-pine-wash disabled:opacity-55 transition-colors"
+                >
+                  <Lock className="h-3 w-3" aria-hidden="true" />
+                  <span>Lock</span>
+                </button>
+              </>
             )}
 
             <span

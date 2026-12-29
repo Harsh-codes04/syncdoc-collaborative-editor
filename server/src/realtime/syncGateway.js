@@ -214,11 +214,12 @@ export function attachSyncGateway(httpServer, options = {}) {
         return;
       }
 
-      const { docId, accessKey, user } = payload;
-      if (typeof docId !== 'string' || !docId.trim()) {
+      const { docId: rawDocId, accessKey, user } = payload;
+      if (typeof rawDocId !== 'string' || !rawDocId.trim()) {
         socket.emit('sync:error', { error: 'Invalid document ID' });
         return;
       }
+      const docId = rawDocId.trim();
 
       if (
         accessKey !== undefined &&
@@ -233,7 +234,7 @@ export function attachSyncGateway(httpServer, options = {}) {
       }
 
       const hasProvidedKey = typeof accessKey === 'string' && accessKey.trim().length > 0;
-      const authThrottleKey = getAuthThrottleKey(socket, docId.trim());
+      const authThrottleKey = getAuthThrottleKey(socket, docId);
       if (hasProvidedKey && isSocketAuthRateLimited(authThrottleKey)) {
         socket.emit('sync:error', {
           error: 'Too many access attempts. Please try again later.',
@@ -461,10 +462,51 @@ export function attachSyncGateway(httpServer, options = {}) {
     });
   });
 
+  function revokeRoomAccess(
+    docId,
+    {
+      reason = 'Access credentials updated; re-authentication required',
+      requiresKey = true,
+    } = {}
+  ) {
+    const targetDocId = typeof docId === 'string' ? docId.trim() : '';
+    if (!targetDocId) return 0;
+    const room = rooms.get(targetDocId);
+    if (!room) return 0;
+
+    if (room.persistTimer) {
+      clearTimeout(room.persistTimer);
+      room.persistTimer = null;
+    }
+    room.dirty = false;
+
+    let revokedCount = 0;
+    for (const socketId of Array.from(room.sockets)) {
+      lockManager.releaseAllForSocket(socketId);
+      const socket = io.sockets.sockets.get(socketId);
+      if (socket) {
+        socket.data.docId = null;
+        socket.leave(`doc:${targetDocId}`);
+        socket.emit('sync:error', {
+          error: reason,
+          requiresKey: Boolean(requiresKey),
+        });
+      }
+      revokedCount += 1;
+    }
+
+    room.sockets.clear();
+    room.presence.clear();
+    room.ydoc.destroy();
+    rooms.delete(targetDocId);
+    return revokedCount;
+  }
+
   return {
     io,
     lockManager,
     rooms,
     persistRoom,
+    revokeRoomAccess,
   };
 }

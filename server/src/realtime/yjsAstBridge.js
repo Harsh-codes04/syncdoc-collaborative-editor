@@ -1,5 +1,9 @@
 import * as Y from 'yjs';
+import { validate as isValidUuid } from 'uuid';
+import { BLOCK_TYPES, HEADING_LEVELS } from '../utils/astValidator.js';
 import { sanitizeCodeText, sanitizePlainText } from '../utils/sanitizer.js';
+
+const VALID_BLOCK_TYPES = new Set(BLOCK_TYPES);
 
 const FORBIDDEN_ATTR_KEYS = new Set([
   '__proto__',
@@ -155,15 +159,19 @@ export function extractAstFromYDoc(ydoc) {
 }
 
 /**
- * Sanitizes Y.Doc title, block text, and block attributes in-place so raw CRDT
- * updates cannot propagate XSS payloads, NoSQL operators, or sensitive keys.
+ * Sanitizes Y.Doc title, block text, attributes, and AST structural invariants
+ * in-place so raw CRDT updates cannot propagate XSS payloads, NoSQL operators,
+ * sensitive keys, or malformed tree structures that break persistence.
  */
 export function sanitizeYDocAst(ydoc, origin = 'server-sanitize') {
   if (!ydoc) return false;
 
   const yMeta = ydoc.getMap('meta');
+  const yRootIds = ydoc.getArray('rootIds');
   const yNodes = ydoc.getMap('nodes');
   const pendingOps = [];
+  const repairedTypes = new Map();
+  const visitedIds = new Set();
 
   const rawTitle = yMeta.get('title');
   if (typeof rawTitle === 'string') {
@@ -175,10 +183,91 @@ export function sanitizeYDocAst(ydoc, origin = 'server-sanitize') {
     pendingOps.push(() => yMeta.set('title', 'Untitled Technical Spec'));
   }
 
-  for (const [, yNode] of yNodes.entries()) {
+  function sanitizeIdArray(yIds, expectedParentId, parentType) {
+    if (!yIds || typeof yIds.toArray !== 'function') return;
+
+    if (parentType === 'code') {
+      if (yIds.length > 0) {
+        pendingOps.push(() => yIds.delete(0, yIds.length));
+      }
+      return;
+    }
+
+    const rawIds = yIds.toArray();
+    const indicesToRemove = [];
+
+    rawIds.forEach((childId, idx) => {
+      if (typeof childId !== 'string' || !isValidUuid(childId) || visitedIds.has(childId)) {
+        indicesToRemove.push(idx);
+        return;
+      }
+
+      const yChild = yNodes.get(childId);
+      if (!yChild || typeof yChild.get !== 'function') {
+        indicesToRemove.push(idx);
+        return;
+      }
+
+      visitedIds.add(childId);
+      const rawType = yChild.get('type');
+      let safeType = VALID_BLOCK_TYPES.has(rawType) ? rawType : 'paragraph';
+      if (parentType === 'list') {
+        safeType = 'list-item';
+      } else if (safeType === 'list-item') {
+        safeType = 'paragraph';
+      }
+
+      repairedTypes.set(childId, safeType);
+      if (rawType !== safeType) {
+        pendingOps.push(() => yChild.set('type', safeType));
+      }
+
+      if (yChild.get('blockId') !== childId) {
+        pendingOps.push(() => yChild.set('blockId', childId));
+      }
+
+      if ((yChild.get('parentId') ?? null) !== expectedParentId) {
+        pendingOps.push(() => yChild.set('parentId', expectedParentId));
+      }
+
+      const yAttrs = yChild.get('attributes');
+      if (safeType === 'heading' && yAttrs && typeof yAttrs.get === 'function') {
+        const rawLevel = yAttrs.get('level');
+        if (rawLevel !== undefined && !HEADING_LEVELS.has(rawLevel)) {
+          pendingOps.push(() => yAttrs.set('level', 1));
+        }
+      }
+
+      const yChildren = yChild.get('children');
+      if (yChildren && typeof yChildren.toArray === 'function') {
+        sanitizeIdArray(yChildren, childId, safeType);
+      }
+    });
+
+    if (indicesToRemove.length > 0) {
+      pendingOps.push(() => {
+        for (let i = indicesToRemove.length - 1; i >= 0; i -= 1) {
+          yIds.delete(indicesToRemove[i], 1);
+        }
+      });
+    }
+  }
+
+  sanitizeIdArray(yRootIds, null, null);
+
+  for (const [mapKey, yNode] of yNodes.entries()) {
     if (!yNode || typeof yNode.get !== 'function') continue;
 
-    const nodeType = yNode.get('type');
+    const rawNodeType = yNode.get('type');
+    const nodeType = repairedTypes.has(mapKey)
+      ? repairedTypes.get(mapKey)
+      : VALID_BLOCK_TYPES.has(rawNodeType)
+        ? rawNodeType
+        : 'paragraph';
+    if (!repairedTypes.has(mapKey) && rawNodeType !== nodeType) {
+      pendingOps.push(() => yNode.set('type', nodeType));
+    }
+
     const yContent = yNode.get('content');
     if (yContent && typeof yContent.toString === 'function') {
       const rawContent = yContent.toString();

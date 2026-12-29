@@ -10,7 +10,8 @@ async function startServer() {
   try {
     await connectDB();
     const httpServer = http.createServer(app);
-    attachSyncGateway(httpServer);
+    const syncGateway = attachSyncGateway(httpServer);
+    app.locals.syncGateway = syncGateway;
 
     httpServer.listen(PORT, () => {
       console.log(`SyncDoc server listening on http://localhost:${PORT}`);

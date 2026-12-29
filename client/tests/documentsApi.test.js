@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  clearStoredAccessKey,
   exportDocumentFile,
   getStoredAccessKey,
   parseDownloadFilename,
@@ -99,6 +100,13 @@ test('exportDocumentFile sends access key header, parses response metadata, and 
       /Unsupported export format/
     );
     assert.equal(fetchCalled, false);
+
+    // Verify clearStoredAccessKey scrubs only the targeted document key
+    storeAccessKey('doc-a', 'key-a');
+    storeAccessKey('doc-b', 'key-b');
+    clearStoredAccessKey('doc-a');
+    assert.equal(getStoredAccessKey('doc-a'), '');
+    assert.equal(getStoredAccessKey('doc-b'), 'key-b');
   } finally {
     globalThis.sessionStorage = originalSessionStorage;
     globalThis.fetch = originalFetch;

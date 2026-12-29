@@ -190,6 +190,8 @@ export async function updateDocument(req, res) {
   }
 
   const { document } = result;
+  const wasPrivate = document.visibility === 'private';
+  let rotatedAccessKey = false;
   const { title, owner, rootBlocks, visibility, accessKey } = req.body ?? {};
 
   if (title !== undefined) {
@@ -219,6 +221,7 @@ export async function updateDocument(req, res) {
       const { salt, hash } = hashAccessKey(trimmedKey);
       document.accessSalt = salt;
       document.accessKeyHash = hash;
+      rotatedAccessKey = true;
     } else if (!document.accessKeyHash) {
       return res.status(400).json({
         error: 'Private documents require an access key between 6 and 256 characters',
@@ -239,6 +242,12 @@ export async function updateDocument(req, res) {
   document.version = (document.version || 1) + 1;
 
   await document.save();
+  if ((!wasPrivate && document.visibility === 'private') || rotatedAccessKey) {
+    req.app?.locals?.syncGateway?.revokeRoomAccess?.(String(document._id), {
+      reason: 'Access credentials updated; re-authentication required',
+      requiresKey: true,
+    });
+  }
   if (document.visibility === 'private') {
     applyPrivateResponseHeaders(res);
   }
@@ -262,6 +271,10 @@ export async function deleteDocument(req, res) {
 
   const deletedVisibility = result.document.visibility;
   await Document.findByIdAndDelete(result.document._id);
+  req.app?.locals?.syncGateway?.revokeRoomAccess?.(String(result.document._id), {
+    reason: 'Document has been deleted',
+    requiresKey: false,
+  });
   if (deletedVisibility === 'private') {
     applyPrivateResponseHeaders(res);
   }

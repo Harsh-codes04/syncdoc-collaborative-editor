@@ -17,7 +17,11 @@ import {
   sanitizeRequestInputs,
   stripDangerousKeys,
 } from '../src/middleware/security.js';
-import { applyPrivateResponseHeaders, unlockDocument } from '../src/controllers/documentController.js';
+import {
+  applyPrivateResponseHeaders,
+  unlockDocument,
+} from '../src/controllers/documentController.js';
+import { validateAndNormalizeAst } from '../src/utils/astValidator.js';
 import {
   hashAccessKey,
   redactSensitiveFields,
@@ -890,6 +894,164 @@ test('attachSyncGateway throttles repeated failed private access-key attempts on
     assert.equal(third.ok, false);
     assert.equal(third.err.requiresKey, true);
     assert.equal(third.err.error, 'Too many access attempts. Please try again later.');
+  } finally {
+    for (const room of gateway.rooms.values()) {
+      if (room.persistTimer) {
+        clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      room.ydoc.destroy();
+    }
+    gateway.rooms.clear();
+    client.disconnect();
+    gateway.io.close();
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
+});
+
+test('sanitizeYDocAst repairs invalid CRDT block types, nesting violations, heading levels, and duplicate/dangling IDs', () => {
+  const ydoc = new Y.Doc();
+  const headingId = uuidv4();
+  const codeId = uuidv4();
+  const listId = uuidv4();
+  const badListChildId = uuidv4();
+  const strayListItemId = uuidv4();
+  const evilTypeId = uuidv4();
+
+  ydoc.transact(() => {
+    const yMeta = ydoc.getMap('meta');
+    const yNodes = ydoc.getMap('nodes');
+    const yRootIds = ydoc.getArray('rootIds');
+    yMeta.set('title', 'Structural CRDT Guard');
+
+    const makeRawNode = (storedBlockId, type, content, attrs = {}, childIds = [], parentId = null) => {
+      const yNode = new Y.Map();
+      yNode.set('blockId', storedBlockId);
+      yNode.set('type', type);
+      yNode.set('parentId', parentId);
+      const yContent = new Y.Text();
+      yContent.insert(0, content);
+      yNode.set('content', yContent);
+      const yAttrs = new Y.Map();
+      for (const [k, v] of Object.entries(attrs)) {
+        yAttrs.set(k, v);
+      }
+      yNode.set('attributes', yAttrs);
+      const yChildren = new Y.Array();
+      if (childIds.length > 0) yChildren.insert(0, childIds);
+      yNode.set('children', yChildren);
+      return yNode;
+    };
+
+    yNodes.set(headingId, makeRawNode('wrong-block-id', 'heading', 'Section', { level: 99 }, [], 'wrong-parent'));
+    yNodes.set(codeId, makeRawNode(codeId, 'code', 'const ok = 1;', { language: 'javascript' }, [headingId]));
+    yNodes.set(badListChildId, makeRawNode(badListChildId, 'paragraph', 'Coerced item', {}, [], 'wrong-list-parent'));
+    yNodes.set(listId, makeRawNode(listId, 'list', '', {}, [badListChildId, 'not-a-uuid', badListChildId]));
+    yNodes.set(strayListItemId, makeRawNode(strayListItemId, 'list-item', 'Stray item'));
+    yNodes.set(evilTypeId, makeRawNode(evilTypeId, '<script>evil</script>', 'Fallback paragraph'));
+
+    yRootIds.insert(0, [
+      'missing-node-id',
+      headingId,
+      codeId,
+      listId,
+      strayListItemId,
+      evilTypeId,
+      headingId,
+    ]);
+  }, 'remote');
+
+  const changed = sanitizeYDocAst(ydoc, 'server-sanitize');
+  assert.equal(changed, true);
+
+  const extracted = extractAstFromYDoc(ydoc);
+  assert.doesNotThrow(() => validateAndNormalizeAst(extracted.rootBlocks));
+  assert.equal(extracted.rootBlocks.length, 5);
+  assert.equal(extracted.rootBlocks[0].blockId, headingId);
+  assert.equal(extracted.rootBlocks[0].attributes.level, 1);
+  assert.equal(extracted.rootBlocks[0].parentId, null);
+  assert.deepEqual(extracted.rootBlocks[1].children, []);
+  assert.equal(extracted.rootBlocks[2].children.length, 1);
+  assert.equal(extracted.rootBlocks[2].children[0].type, 'list-item');
+  assert.equal(extracted.rootBlocks[2].children[0].parentId, listId);
+  assert.equal(extracted.rootBlocks[3].type, 'paragraph');
+  assert.equal(extracted.rootBlocks[4].type, 'paragraph');
+
+  // Re-running on repaired CRDT document must be idempotent.
+  assert.equal(sanitizeYDocAst(ydoc, 'server-sanitize'), false);
+  ydoc.destroy();
+});
+
+test('attachSyncGateway revokeRoomAccess evicts connected sockets, clears locks, and destroys room state', async () => {
+  const docId = '507f1f77bcf86cd799439055';
+  const blockId = uuidv4();
+  const mockDocumentModel = {
+    findById() {
+      return {
+        select() {
+          return Promise.resolve({
+            _id: docId,
+            title: 'Revocable Spec',
+            visibility: 'workspace',
+            version: 1,
+            rootBlocks: [
+              {
+                blockId,
+                type: 'paragraph',
+                content: 'Sensitive draft',
+                attributes: {},
+                parentId: null,
+                order: 0,
+                children: [],
+              },
+            ],
+            markModified() {},
+            async save() {},
+          });
+        },
+      };
+    },
+  };
+
+  const httpServer = http.createServer();
+  const gateway = attachSyncGateway(httpServer, {
+    DocumentModel: mockDocumentModel,
+    persistDebounceMs: 60_000,
+  });
+
+  await new Promise((resolve) => httpServer.listen(0, resolve));
+  const { port } = httpServer.address();
+  const client = ioClient(`http://127.0.0.1:${port}`, { transports: ['websocket'] });
+
+  try {
+    await new Promise((resolve) => client.once('connect', resolve));
+    const initPromise = new Promise((resolve) => client.once('yjs:init', resolve));
+    client.emit('join-document', { docId, user: { userId: 'u-rev', name: 'Analyst' } });
+    await initPromise;
+
+    const lockPromise = new Promise((resolve) => client.once('locks:state', resolve));
+    client.emit('block:lock', { blockId });
+    const lockPayload = await lockPromise;
+    assert.ok(lockPayload.locks[blockId]);
+
+    const errorPromise = new Promise((resolve) => client.once('sync:error', resolve));
+    const revokedCount = gateway.revokeRoomAccess(docId, {
+      reason: 'Access credentials updated; re-authentication required',
+      requiresKey: true,
+    });
+    assert.equal(revokedCount, 1);
+
+    const syncErr = await errorPromise;
+    assert.equal(syncErr.requiresKey, true);
+    assert.equal(syncErr.error, 'Access credentials updated; re-authentication required');
+    assert.equal(gateway.rooms.has(docId), false);
+    assert.deepEqual(gateway.lockManager.getRoomLocks(docId), {});
+
+    // Subsequent events from the evicted socket must not recreate the room or acquire locks.
+    client.emit('block:lock', { blockId });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.equal(gateway.rooms.has(docId), false);
+    assert.deepEqual(gateway.lockManager.getRoomLocks(docId), {});
   } finally {
     for (const room of gateway.rooms.values()) {
       if (room.persistTimer) {
