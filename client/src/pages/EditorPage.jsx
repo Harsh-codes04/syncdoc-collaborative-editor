@@ -40,9 +40,12 @@ import {
 import {
   computeGlobalSelectionBounds,
   createNodeSelectionState,
+  findAstNodeLocation,
   formatAstPathLabel,
   getAdjacentAstNodeTarget,
   getAstBoundaryNodeTarget,
+  getAstOutlineButtonLabel,
+  getAstOutlineNavigationTarget,
   getPostDeleteFocusTarget,
   reconcileSelectionAfterAstChange,
   resolveEditableNodeTarget,
@@ -51,17 +54,27 @@ import {
 function AstOutlineNode({
   node,
   depth = 0,
+  pathIndices = [0],
   activeBlockId = null,
   activeSelection = null,
+  registerOutlineItemRef,
   onSelectNode,
+  onNavigateOutline,
 }) {
   const isActive = activeBlockId === node.blockId;
   return (
     <li className="text-[0.75rem]">
       <button
+        ref={(el) => registerOutlineItemRef?.(node.blockId, el)}
         type="button"
         onClick={() => onSelectNode?.(node.blockId)}
+        onKeyDown={(e) => onNavigateOutline?.(node.blockId, e)}
         aria-current={isActive ? 'location' : undefined}
+        aria-label={getAstOutlineButtonLabel(
+          node,
+          pathIndices,
+          isActive ? activeSelection : null
+        )}
         className={`flex w-full items-center justify-between gap-2 border-l-2 py-1.5 pr-2 text-left transition-colors ${
           isActive
             ? 'border-l-pine bg-pine-wash/60 text-ink font-medium'
@@ -87,14 +100,17 @@ function AstOutlineNode({
       </button>
       {node.children?.length > 0 && (
         <ul>
-          {node.children.map((child) => (
+          {node.children.map((child, childIdx) => (
             <AstOutlineNode
               key={child.blockId}
               node={child}
               depth={depth + 1}
+              pathIndices={[...pathIndices, childIdx]}
               activeBlockId={activeBlockId}
               activeSelection={activeSelection}
+              registerOutlineItemRef={registerOutlineItemRef}
               onSelectNode={onSelectNode}
+              onNavigateOutline={onNavigateOutline}
             />
           ))}
         </ul>
@@ -135,6 +151,7 @@ export default function EditorPage() {
   const preferredColumnRef = useRef(null);
   const preservingPreferredColumnRef = useRef(false);
   const blockInputRefs = useRef(new Map());
+  const outlineItemRefs = useRef(new Map());
   const exportContainerRef = useRef(null);
   const exportTriggerRef = useRef(null);
   const exportItemRefs = useRef([]);
@@ -361,6 +378,29 @@ export default function EditorPage() {
     }
   }, []);
 
+  const registerOutlineItemRef = useCallback((blockId, element) => {
+    if (!blockId) return;
+    if (element) {
+      outlineItemRefs.current.set(blockId, element);
+    } else {
+      outlineItemRefs.current.delete(blockId);
+    }
+  }, []);
+
+  const handleOutlineKeyDown = useCallback((blockId, event) => {
+    const target = getAstOutlineNavigationTarget(
+      rootBlocksRef.current,
+      blockId,
+      event.key
+    );
+    if (!target) return;
+    const buttonEl = outlineItemRefs.current.get(target.blockId);
+    if (buttonEl) {
+      event.preventDefault();
+      buttonEl.focus();
+    }
+  }, []);
+
   const handleSelectionChange = useCallback(
     (blockId, start, end, direction = 'none', options = {}) => {
       const nextSelection = createNodeSelectionState(
@@ -384,10 +424,26 @@ export default function EditorPage() {
       ) {
         preferredColumnRef.current = null;
       }
+      activeSelectionRef.current = nextSelection;
       setActiveSelection(nextSelection);
       syncPresenceSelection(nextSelection);
     },
     [syncPresenceSelection]
+  );
+
+  const handleBlurBlock = useCallback(
+    (blockId, meta = {}) => {
+      const moveToAnotherTextarea = Boolean(
+        meta.isTargetTextarea && meta.targetBlockId && meta.targetBlockId !== blockId
+      );
+      releaseBlockLock(blockId, { preservePresence: moveToAnotherTextarea });
+      if (!moveToAnotherTextarea && activeSelectionRef.current?.blockId === blockId) {
+        preferredColumnRef.current = null;
+        activeSelectionRef.current = null;
+        setActiveSelection(null);
+      }
+    },
+    [releaseBlockLock]
   );
 
   const focusBlockAtOffset = useCallback(
@@ -475,6 +531,7 @@ export default function EditorPage() {
           selEnd ?? selStart,
           selDirection || 'none'
         );
+        activeSelectionRef.current = nextSelection;
         setActiveSelection(nextSelection);
         syncPresenceSelection(nextSelection);
       }
@@ -1154,7 +1211,7 @@ export default function EditorPage() {
                         onAddChild={handleAddChildBlock}
                         onDelete={handleDeleteBlock}
                         onFocusBlock={requestBlockLock}
-                        onBlurBlock={releaseBlockLock}
+                        onBlurBlock={handleBlurBlock}
                         onSelectionChange={handleSelectionChange}
                         onNavigateAcrossBlocks={handleNavigateAcrossBlocks}
                       />
@@ -1182,25 +1239,33 @@ export default function EditorPage() {
                   <p className="px-3.5 py-4 text-[0.75rem] text-ink-muted">Empty tree</p>
                 ) : (
                   <ul className="max-h-[70vh] overflow-y-auto py-1">
-                    {rootBlocks.map((node) => (
+                    {rootBlocks.map((node, index) => (
                       <AstOutlineNode
                         key={node.blockId}
                         node={node}
+                        pathIndices={[index]}
                         activeBlockId={activeSelection?.blockId || null}
                         activeSelection={activeSelection}
+                        registerOutlineItemRef={registerOutlineItemRef}
+                        onNavigateOutline={handleOutlineKeyDown}
                         onSelectNode={(targetId) => {
                           const resolved = resolveEditableNodeTarget(
                             rootBlocksRef.current,
                             targetId
                           );
                           if (resolved) {
+                            const resolvedLoc = findAstNodeLocation(
+                              rootBlocksRef.current,
+                              resolved.blockId
+                            );
+                            const resolvedType = resolvedLoc?.node?.type || 'block';
                             focusBlockAtOffset(
                               resolved.blockId,
                               resolved.offset,
                               resolved.offset
                             );
                             setSrAnnouncement(
-                              `Focused ${node.type} block at path ${formatAstPathLabel(resolved.pathIndices)}`
+                              `Focused ${resolvedType} block at path ${formatAstPathLabel(resolved.pathIndices)}`
                             );
                           }
                         }}

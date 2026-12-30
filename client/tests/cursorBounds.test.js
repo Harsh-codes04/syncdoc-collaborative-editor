@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { BLOCK_TYPES, createBlockNode } from '../src/types/ast.js';
 import {
   clampSelectionBounds,
+  classifyAstBlockBlur,
   computeGlobalSelectionBounds,
   computeLineAndColumn,
   computeVerticalMoveOffset,
@@ -11,8 +12,11 @@ import {
   flattenAstNodes,
   formatAstPathLabel,
   getAdjacentAstNodeTarget,
+  getAstBlockIdFromElement,
   getAstBoundaryNodeTarget,
   getAstNavigationIntent,
+  getAstOutlineButtonLabel,
+  getAstOutlineNavigationTarget,
   getPostDeleteFocusTarget,
   reconcileSelectionAfterAstChange,
   remapOffsetForTextDiff,
@@ -327,4 +331,90 @@ test('computeVerticalMoveOffset and getAstNavigationIntent support column-aware 
   assert.equal(upToH1.blockId, h1.blockId);
   assert.equal(upToH1.offset, 11);
   assert.equal(h1.content[upToH1.offset], 'e');
+});
+
+test('classifyAstBlockBlur preserves same-block toolbar focus, ignores child blurs, and detects editor transitions', () => {
+  const makeEl = (blockId, tagName = 'BUTTON') => ({
+    tagName,
+    closest(selector) {
+      if (selector !== '[data-block-id]' || !blockId) return null;
+      return {
+        getAttribute(attr) {
+          return attr === 'data-block-id' ? blockId : null;
+        },
+      };
+    },
+  });
+
+  assert.equal(getAstBlockIdFromElement(null), null);
+  assert.equal(getAstBlockIdFromElement(makeEl('block-a', 'TEXTAREA')), 'block-a');
+
+  // Moving from block-a textarea to block-a toolbar button keeps lock & active selection.
+  assert.deepEqual(
+    classifyAstBlockBlur('block-a', makeEl('block-a', 'TEXTAREA'), makeEl('block-a', 'BUTTON')),
+    { shouldBlur: false, targetBlockId: 'block-a', isTargetTextarea: false }
+  );
+
+  // Bubbled blur originating inside nested child block-child is ignored by parent block-a.
+  assert.deepEqual(
+    classifyAstBlockBlur('block-a', makeEl('block-child', 'TEXTAREA'), null),
+    { shouldBlur: false, targetBlockId: null, isTargetTextarea: false }
+  );
+
+  // Moving to another block's textarea triggers blur with isTargetTextarea=true to avoid presence flicker.
+  assert.deepEqual(
+    classifyAstBlockBlur('block-a', makeEl('block-a', 'TEXTAREA'), makeEl('block-b', 'TEXTAREA')),
+    { shouldBlur: true, targetBlockId: 'block-b', isTargetTextarea: true }
+  );
+
+  // Moving outside all AST blocks (e.g., title input or outline) clears active selection cleanly.
+  assert.deepEqual(
+    classifyAstBlockBlur('block-a', makeEl('block-a', 'BUTTON'), makeEl(null, 'INPUT')),
+    { shouldBlur: true, targetBlockId: null, isTargetTextarea: false }
+  );
+});
+
+test('getAstOutlineNavigationTarget and getAstOutlineButtonLabel support keyboard outline traversal and a11y labels', () => {
+  const { tree, h1, callout, nestedPara, list, item1, item2 } = buildSampleTree();
+
+  // ArrowDown traverses pre-order across root, nested child, list container, and list items.
+  assert.deepEqual(getAstOutlineNavigationTarget(tree, callout.blockId, 'ArrowDown'), {
+    blockId: nestedPara.blockId,
+    nodeType: BLOCK_TYPES.PARAGRAPH,
+    pathIndices: [1, 0],
+    depth: 1,
+  });
+  assert.equal(
+    getAstOutlineNavigationTarget(tree, nestedPara.blockId, 'ArrowDown').blockId,
+    list.blockId
+  );
+  assert.equal(
+    getAstOutlineNavigationTarget(tree, list.blockId, 'ArrowDown').blockId,
+    item1.blockId
+  );
+
+  // ArrowUp and boundary keys Home / End.
+  assert.equal(
+    getAstOutlineNavigationTarget(tree, item1.blockId, 'ArrowUp').blockId,
+    list.blockId
+  );
+  assert.equal(getAstOutlineNavigationTarget(tree, h1.blockId, 'ArrowUp'), null);
+  assert.equal(getAstOutlineNavigationTarget(tree, item2.blockId, 'ArrowDown'), null);
+  assert.equal(getAstOutlineNavigationTarget(tree, nestedPara.blockId, 'Home').blockId, h1.blockId);
+  assert.equal(getAstOutlineNavigationTarget(tree, h1.blockId, 'End').blockId, item2.blockId);
+  assert.equal(getAstOutlineNavigationTarget(tree, h1.blockId, 'Tab'), null);
+  assert.equal(getAstOutlineNavigationTarget([], h1.blockId, 'Home'), null);
+
+  // Accessible labels reflect exact node type, path, preview, and active bounds.
+  const collapsedSel = createNodeSelectionState(tree, nestedPara.blockId, 11, 11);
+  assert.equal(
+    getAstOutlineButtonLabel(nestedPara, [1, 0], collapsedSel),
+    'Section 2.1, paragraph: Line one Line two, cursor at line 2 column 3'
+  );
+  const rangeSel = createNodeSelectionState(tree, h1.blockId, 0, 12, 'forward');
+  assert.equal(
+    getAstOutlineButtonLabel(h1, [0], rangeSel),
+    'Section 1, heading: Architecture Spec, selected characters 0 to 12'
+  );
+  assert.equal(getAstOutlineButtonLabel(list, [2], null), 'Section 3, list: empty');
 });

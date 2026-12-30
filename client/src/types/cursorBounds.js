@@ -488,3 +488,100 @@ export function computeGlobalSelectionBounds(
       .filter(Boolean),
   };
 }
+
+/**
+ * Resolves the nearest AST block ID from a DOM element via its `[data-block-id]` wrapper.
+ */
+export function getAstBlockIdFromElement(element) {
+  if (!element || typeof element.closest !== 'function') return null;
+  const container = element.closest('[data-block-id]');
+  if (!container || typeof container.getAttribute !== 'function') return null;
+  const blockId = container.getAttribute('data-block-id');
+  return typeof blockId === 'string' && blockId.trim() ? blockId : null;
+}
+
+/**
+ * Classifies a `blur` event on a block wrapper so moving focus to a block's own
+ * toolbar controls preserves the lock and selection, child-block blurs are ignored
+ * by ancestors, and leaving the block tree clears active cursor state cleanly.
+ */
+export function classifyAstBlockBlur(currentBlockId, sourceElement, relatedElement) {
+  if (!currentBlockId) {
+    return { shouldBlur: false, targetBlockId: null, isTargetTextarea: false };
+  }
+
+  const sourceBlockId = getAstBlockIdFromElement(sourceElement);
+  if (sourceBlockId && sourceBlockId !== currentBlockId) {
+    return { shouldBlur: false, targetBlockId: null, isTargetTextarea: false };
+  }
+
+  const targetBlockId = getAstBlockIdFromElement(relatedElement);
+  if (targetBlockId === currentBlockId) {
+    return { shouldBlur: false, targetBlockId, isTargetTextarea: false };
+  }
+
+  const tagName =
+    typeof relatedElement?.tagName === 'string'
+      ? relatedElement.tagName.toUpperCase()
+      : '';
+
+  return {
+    shouldBlur: true,
+    targetBlockId,
+    isTargetTextarea: tagName === 'TEXTAREA',
+  };
+}
+
+/**
+ * Resolves keyboard navigation targets (`ArrowDown`, `ArrowUp`, `Home`, `End`)
+ * across all AST outline items in pre-order sequence.
+ */
+export function getAstOutlineNavigationTarget(rootBlocks = [], currentBlockId, key = '') {
+  const flattened = flattenAstNodes(rootBlocks);
+  if (flattened.length === 0) return null;
+
+  let targetEntry = null;
+  if (key === 'Home') {
+    targetEntry = flattened[0];
+  } else if (key === 'End') {
+    targetEntry = flattened[flattened.length - 1];
+  } else if (key === 'ArrowDown' || key === 'ArrowUp') {
+    const currentIndex = flattened.findIndex(
+      (entry) => entry.node.blockId === currentBlockId
+    );
+    if (currentIndex === -1) return null;
+    const nextIndex = key === 'ArrowDown' ? currentIndex + 1 : currentIndex - 1;
+    if (nextIndex < 0 || nextIndex >= flattened.length) return null;
+    targetEntry = flattened[nextIndex];
+  } else {
+    return null;
+  }
+
+  return {
+    blockId: targetEntry.node.blockId,
+    nodeType: targetEntry.node.type,
+    pathIndices: targetEntry.pathIndices,
+    depth: targetEntry.depth,
+  };
+}
+
+/**
+ * Builds an accessible label for an AST outline item including its structural path,
+ * block type, text preview, and active cursor or selection bounds.
+ */
+export function getAstOutlineButtonLabel(node, pathIndices = [], activeSelection = null) {
+  const pathLabel = formatAstPathLabel(pathIndices);
+  const typeLabel = node?.type || 'block';
+  const preview =
+    String(node?.content ?? '')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 60) || 'empty';
+  let boundsSuffix = '';
+  if (activeSelection) {
+    boundsSuffix = activeSelection.isCollapsed
+      ? `, cursor at line ${activeSelection.line} column ${activeSelection.column}`
+      : `, selected characters ${activeSelection.start} to ${activeSelection.end}`;
+  }
+  return `Section ${pathLabel}, ${typeLabel}: ${preview}${boundsSuffix}`;
+}

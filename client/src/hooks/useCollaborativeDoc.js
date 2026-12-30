@@ -235,9 +235,10 @@ export function useCollaborativeDoc({
     socketRef.current.emit('presence:update', { activeBlockId: blockId });
   }, []);
 
-  const releaseBlockLock = useCallback((blockId) => {
+  const releaseBlockLock = useCallback((blockId, options = {}) => {
     if (!socketRef.current?.connected || !blockId) return;
     socketRef.current.emit('block:unlock', { blockId });
+    if (options.preservePresence) return;
     lastSelectionKeyRef.current = '';
     socketRef.current.emit('presence:update', {
       activeBlockId: null,

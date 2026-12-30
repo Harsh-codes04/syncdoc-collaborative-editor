@@ -16,7 +16,7 @@ import {
   CONTAINER_TYPES,
   QUICK_ADD_OPTIONS,
 } from '../types/ast.js';
-import { getAstNavigationIntent } from '../types/cursorBounds.js';
+import { classifyAstBlockBlur, getAstNavigationIntent } from '../types/cursorBounds.js';
 
 const HEADING_STYLES = {
   1: 'font-editorial text-[1.75rem] sm:text-[2.1rem] font-semibold leading-[1.18] tracking-[-0.025em] text-ink',
@@ -168,9 +168,11 @@ function BlockRenderer({
     emitSelectionFromElement(e.currentTarget, isVerticalKeyNavRef.current);
   }
 
-  function handleFieldBlur() {
+  function handleBlockContainerBlur(e) {
+    const blurInfo = classifyAstBlockBlur(node.blockId, e.target, e.relatedTarget);
+    if (!blurInfo.shouldBlur) return;
     isVerticalKeyNavRef.current = false;
-    onBlurBlock?.(node.blockId);
+    onBlurBlock?.(node.blockId, blurInfo);
   }
 
   function handleTextareaKeyDown(e) {
@@ -210,7 +212,6 @@ function BlockRenderer({
       value: node.content,
       'aria-label': accessibleLabel,
       onFocus: handleFieldFocus,
-      onBlur: handleFieldBlur,
       onPointerDown: () => {
         isVerticalKeyNavRef.current = false;
       },
@@ -472,6 +473,7 @@ function BlockRenderer({
           ? { borderLeftColor: lockInfo.color }
           : undefined
       }
+      onBlur={handleBlockContainerBlur}
       className={`group relative border-l-2 py-2 pl-3.5 pr-1 transition-colors ${
         isLockedByOther
           ? 'bg-ochre-wash/45'
