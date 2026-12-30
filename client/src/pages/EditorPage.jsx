@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   Check,
   ChevronDown,
+  Copy,
   Download,
   Eye,
   EyeOff,
@@ -118,6 +119,7 @@ export default function EditorPage() {
   const [error, setError] = useState('');
   const [statusMessage, setStatusMessage] = useState('');
   const [showOutline, setShowOutline] = useState(false);
+  const [copiedDocId, setCopiedDocId] = useState(false);
   const [activeSelection, setActiveSelection] = useState(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState('');
@@ -806,6 +808,28 @@ export default function EditorPage() {
                   <Lock className="h-3 w-3" aria-hidden="true" />
                   <span>Private</span>
                 </span>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard.writeText(id || '');
+                      setCopiedDocId(true);
+                      setTimeout(() => setCopiedDocId(false), 1800);
+                    } catch {
+                      setCopiedDocId(false);
+                    }
+                  }}
+                  title="Copy document ID for future unlock"
+                  aria-label="Copy private document ID"
+                  className="font-technical inline-flex items-center gap-1 rounded-[3px] border border-rule bg-sheet px-2 py-1 text-[0.6875rem] font-medium uppercase tracking-[0.06em] text-ink-soft hover:border-rule-strong hover:bg-stone hover:text-ink transition-colors"
+                >
+                  {copiedDocId ? (
+                    <Check className="h-3 w-3 text-forest" aria-hidden="true" />
+                  ) : (
+                    <Copy className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>{copiedDocId ? 'Copied ID' : 'Copy ID'}</span>
+                </button>
                 <button
                   type="button"
                   onClick={handleLockPrivateSpec}

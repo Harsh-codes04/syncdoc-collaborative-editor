@@ -4,6 +4,8 @@ import http from 'node:http';
 import * as Y from 'yjs';
 import { v4 as uuidv4 } from 'uuid';
 import { io as ioClient } from '../../client/node_modules/socket.io-client/build/esm/index.js';
+import app, { getAllowedOrigins } from '../src/app.js';
+import { buildMongoConnectOptions } from '../src/config/db.js';
 import { BlockLockManager } from '../src/realtime/blockLockManager.js';
 import { attachSyncGateway } from '../src/realtime/syncGateway.js';
 import {
@@ -1064,5 +1066,63 @@ test('attachSyncGateway revokeRoomAccess evicts connected sockets, clears locks,
     client.disconnect();
     gateway.io.close();
     await new Promise((resolve) => httpServer.close(resolve));
+  }
+});
+
+test('buildMongoConnectOptions defaults missing path to syncdoc while honoring explicit DB names', () => {
+  const noDbOpts = buildMongoConnectOptions(
+    'mongodb+srv://user:pass@cluster0.example.mongodb.net/?retryWrites=true'
+  );
+  assert.equal(noDbOpts.dbName, 'syncdoc');
+
+  const explicitDbOpts = buildMongoConnectOptions(
+    'mongodb://127.0.0.1:27017/syncdoc_test_suite'
+  );
+  assert.equal(explicitDbOpts.dbName, undefined);
+});
+
+test('app sets trust proxy, normalizes CORS origins, reports DB readiness, and returns 503 when disconnected', async () => {
+  const prevOrigin = process.env.CLIENT_ORIGIN;
+  const prevMongoUri = process.env.MONGO_URI;
+  process.env.CLIENT_ORIGIN = 'https://syncdoc.vercel.app/, https://preview.vercel.app/';
+  delete process.env.MONGO_URI;
+
+  assert.equal(app.get('trust proxy'), 1);
+  const origins = getAllowedOrigins();
+  assert.equal(origins.includes('https://syncdoc.vercel.app'), true);
+  assert.equal(origins.includes('https://preview.vercel.app'), true);
+
+  const server = app.listen(0);
+  await new Promise((resolve) => server.once('listening', resolve));
+  const { port } = server.address();
+
+  try {
+    const healthRes = await fetch(`http://127.0.0.1:${port}/api/health`, {
+      headers: {
+        Origin: 'https://syncdoc.vercel.app',
+        'X-Forwarded-For': '203.0.113.50',
+      },
+    });
+    assert.equal(healthRes.status, 200);
+    assert.equal(
+      healthRes.headers.get('access-control-expose-headers'),
+      'Content-Disposition'
+    );
+    const healthJson = await healthRes.json();
+    assert.equal(healthJson.status, 'ok');
+    assert.equal(healthJson.dbConnected, false);
+
+    const docsRes = await fetch(`http://127.0.0.1:${port}/api/documents`, {
+      headers: { 'X-Forwarded-For': '203.0.113.50' },
+    });
+    assert.equal(docsRes.status, 503);
+    const docsJson = await docsRes.json();
+    assert.match(docsJson.error, /Database connection unavailable/);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+    if (prevOrigin === undefined) delete process.env.CLIENT_ORIGIN;
+    else process.env.CLIENT_ORIGIN = prevOrigin;
+    if (prevMongoUri === undefined) delete process.env.MONGO_URI;
+    else process.env.MONGO_URI = prevMongoUri;
   }
 });

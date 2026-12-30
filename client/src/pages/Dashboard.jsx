@@ -108,6 +108,7 @@ export default function Dashboard() {
   }
 
   function openPrivateModal() {
+    setCreating(false);
     setPrivateTitle('');
     setPrivateKey('');
     setShowPrivateKey(false);

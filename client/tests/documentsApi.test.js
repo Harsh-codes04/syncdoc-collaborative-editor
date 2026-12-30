@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   clearStoredAccessKey,
   exportDocumentFile,
+  fetchDocuments,
   getStoredAccessKey,
   parseDownloadFilename,
   storeAccessKey,
@@ -110,5 +111,40 @@ test('exportDocumentFile sends access key header, parses response metadata, and 
   } finally {
     globalThis.sessionStorage = originalSessionStorage;
     globalThis.fetch = originalFetch;
+  }
+});
+
+test('fetchDocuments surfaces clear diagnostics for missing Vercel VITE_API_URL (404) and waking backend (502)', async () => {
+  const originalFetch = globalThis.fetch;
+  const originalWindow = globalThis.window;
+
+  globalThis.window = { location: { hostname: 'syncdoc-app.vercel.app' } };
+  try {
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 404,
+      json: async () => {
+        throw new Error('Unexpected HTML token');
+      },
+    });
+    await assert.rejects(
+      () => fetchDocuments(),
+      /Set VITE_API_URL in Vercel and redeploy/
+    );
+
+    globalThis.fetch = async () => ({
+      ok: false,
+      status: 502,
+      json: async () => {
+        throw new Error('Bad Gateway HTML');
+      },
+    });
+    await assert.rejects(
+      () => fetchDocuments(),
+      /starting up or temporarily unavailable/
+    );
+  } finally {
+    globalThis.fetch = originalFetch;
+    globalThis.window = originalWindow;
   }
 });

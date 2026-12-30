@@ -10,14 +10,13 @@ async function startServer() {
   try {
     await connectDB();
     const httpServer = http.createServer(app);
-    const syncGateway = attachSyncGateway(httpServer);
-    app.locals.syncGateway = syncGateway;
+    app.locals.syncGateway = attachSyncGateway(httpServer);
 
     httpServer.listen(PORT, () => {
       console.log(`SyncDoc server listening on http://localhost:${PORT}`);
     });
   } catch (error) {
-    console.error('Failed to start SyncDoc server:', error.message);
+    console.error('Failed to start SyncDoc server:', error.name, error.message);
     process.exit(1);
   }
 }

@@ -35,6 +35,36 @@ export function clearStoredAccessKey(docId) {
   sessionStorage.setItem(ACCESS_KEYS_STORAGE_KEY, JSON.stringify(store));
 }
 
+function buildHttpError(response, data, fallbackPrefix = 'Request failed') {
+  let message = data?.error;
+  if (!message) {
+    if (
+      response.status === 404 &&
+      !API_BASE &&
+      typeof window !== 'undefined' &&
+      window.location?.hostname &&
+      !['localhost', '127.0.0.1'].includes(window.location.hostname)
+    ) {
+      message =
+        'Backend API not connected (404). Set VITE_API_URL in Vercel and redeploy.';
+    } else if (
+      response.status === 502 ||
+      response.status === 503 ||
+      response.status === 504
+    ) {
+      message =
+        'Backend server is starting up or temporarily unavailable. Please retry in a few seconds.';
+    } else {
+      message = `${fallbackPrefix} with status ${response.status}`;
+    }
+  }
+
+  const error = new Error(message);
+  error.status = response.status;
+  error.requiresKey = Boolean(data?.requiresKey);
+  return error;
+}
+
 async function request(path, options = {}) {
   const { docId, ...fetchOptions } = options;
   const response = await fetch(`${API_BASE}${path}`, {
@@ -50,10 +80,7 @@ async function request(path, options = {}) {
     if (docId && (response.status === 403 || data.requiresKey)) {
       clearStoredAccessKey(docId);
     }
-    const error = new Error(data.error || `Request failed with status ${response.status}`);
-    error.status = response.status;
-    error.requiresKey = Boolean(data.requiresKey);
-    throw error;
+    throw buildHttpError(response, data, 'Request failed');
   }
   return data;
 }
@@ -163,10 +190,7 @@ export async function exportDocumentFile(id, format = 'html') {
     if (id && (response.status === 403 || data.requiresKey)) {
       clearStoredAccessKey(id);
     }
-    const error = new Error(data.error || `Export failed with status ${response.status}`);
-    error.status = response.status;
-    error.requiresKey = Boolean(data.requiresKey);
-    throw error;
+    throw buildHttpError(response, data, 'Export failed');
   }
 
   const blob = await response.blob();
