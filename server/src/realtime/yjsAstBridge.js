@@ -173,6 +173,12 @@ export function sanitizeYDocAst(ydoc, origin = 'server-sanitize') {
   const repairedTypes = new Map();
   const visitedIds = new Set();
 
+  for (const metaKey of Array.from(yMeta.keys())) {
+    if (metaKey !== 'title') {
+      pendingOps.push(() => yMeta.delete(metaKey));
+    }
+  }
+
   const rawTitle = yMeta.get('title');
   if (typeof rawTitle === 'string') {
     const cleanTitle = sanitizePlainText(rawTitle);

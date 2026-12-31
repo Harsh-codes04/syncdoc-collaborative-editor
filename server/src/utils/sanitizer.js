@@ -90,10 +90,16 @@ export function sanitizePlainText(value) {
 
 export function sanitizeCodeText(value) {
   if (value === undefined || value === null) return '';
-  const cleaned = String(value)
-    .replace(CONTROL_CHAR_PATTERN, '')
-    .replace(DANGEROUS_CODE_XSS_PATTERN, '');
-  return stripUnsafeUris(cleaned).replace(CONTROL_CHAR_PATTERN, '');
+  let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
+
+  for (let pass = 0; pass < MAX_SANITIZE_PASSES; pass += 1) {
+    const strippedTags = current.replace(DANGEROUS_CODE_XSS_PATTERN, '');
+    const next = stripUnsafeUris(strippedTags).replace(CONTROL_CHAR_PATTERN, '');
+    if (next === current) break;
+    current = next;
+  }
+
+  return current;
 }
 
 export function sanitizeAttributes(attributes) {
@@ -168,22 +174,32 @@ export function redactSensitiveFields(value, activeAncestors = new WeakSet()) {
   }
 }
 
-export function sanitizeAstBlocks(blocks = []) {
-  if (!Array.isArray(blocks)) return;
+export function sanitizeAstBlocks(blocks = [], activeAncestors = new WeakSet()) {
+  if (!Array.isArray(blocks) || activeAncestors.has(blocks)) return;
+  activeAncestors.add(blocks);
 
-  for (const node of blocks) {
-    if (!node || typeof node !== 'object') continue;
+  try {
+    for (const node of blocks) {
+      if (!node || typeof node !== 'object' || activeAncestors.has(node)) continue;
+      activeAncestors.add(node);
 
-    node.content =
-      node.type === 'code'
-        ? sanitizeCodeText(node.content)
-        : sanitizePlainText(node.content);
+      try {
+        node.content =
+          node.type === 'code'
+            ? sanitizeCodeText(node.content)
+            : sanitizePlainText(node.content);
 
-    node.attributes = sanitizeAttributes(node.attributes);
+        node.attributes = sanitizeAttributes(node.attributes);
 
-    if (Array.isArray(node.children) && node.children.length > 0) {
-      sanitizeAstBlocks(node.children);
+        if (Array.isArray(node.children) && node.children.length > 0) {
+          sanitizeAstBlocks(node.children, activeAncestors);
+        }
+      } finally {
+        activeAncestors.delete(node);
+      }
     }
+  } finally {
+    activeAncestors.delete(blocks);
   }
 }
 

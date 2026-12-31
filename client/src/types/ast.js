@@ -147,50 +147,104 @@ export function sanitizeClientText(value) {
 
 export function sanitizeClientCodeText(value) {
   if (value === undefined || value === null) return '';
-  const cleaned = String(value)
-    .replace(CONTROL_CHAR_PATTERN, '')
-    .replace(FALLBACK_CODE_XSS_PATTERN, '');
-  return stripUnsafeUrisClient(cleaned).replace(CONTROL_CHAR_PATTERN, '');
+  let current = String(value).replace(CONTROL_CHAR_PATTERN, '');
+
+  for (let pass = 0; pass < MAX_CLIENT_SANITIZE_PASSES; pass += 1) {
+    const strippedTags = current.replace(FALLBACK_CODE_XSS_PATTERN, '');
+    const next = stripUnsafeUrisClient(strippedTags).replace(CONTROL_CHAR_PATTERN, '');
+    if (next === current) break;
+    current = next;
+  }
+
+  return current;
 }
 
-export function sanitizeAstNodesClient(nodes = []) {
-  if (!Array.isArray(nodes)) return [];
-  return nodes.map((node) => {
-    if (!node || typeof node !== 'object') return node;
-    const rawAttrs =
-      node.attributes && typeof node.attributes === 'object' && !Array.isArray(node.attributes)
-        ? node.attributes
-        : {};
-    const safeAttrs = {};
-    for (const [key, val] of Object.entries(rawAttrs)) {
-      if (
-        key.startsWith('$') ||
-        key.includes('.') ||
-        SENSITIVE_NODE_KEYS.has(key) ||
-        SENSITIVE_NODE_KEYS_LOWER.has(key.toLowerCase()) ||
-        FORBIDDEN_NODE_KEYS.has(key)
-      ) {
-        continue;
-      }
-      if (typeof val === 'string') {
-        safeAttrs[key] = sanitizeClientText(val).trim();
-      } else if (typeof val === 'number' && Number.isFinite(val)) {
-        safeAttrs[key] = val;
-      } else if (typeof val === 'boolean') {
-        safeAttrs[key] = val;
-      }
-    }
+function isRestrictedNodeKey(key) {
+  return (
+    key.startsWith('$') ||
+    key.includes('.') ||
+    SENSITIVE_NODE_KEYS.has(key) ||
+    SENSITIVE_NODE_KEYS_LOWER.has(key.toLowerCase()) ||
+    FORBIDDEN_NODE_KEYS.has(key)
+  );
+}
 
-    return {
-      ...node,
-      content:
-        node.type === BLOCK_TYPES.CODE
-          ? sanitizeClientCodeText(node.content)
-          : sanitizeClientText(node.content),
-      attributes: safeAttrs,
-      children: sanitizeAstNodesClient(node.children || []),
-    };
-  });
+export function sanitizeAstNodesClient(nodes = [], visited = new WeakSet()) {
+  if (!Array.isArray(nodes) || visited.has(nodes)) return [];
+  visited.add(nodes);
+
+  try {
+    return nodes.map((node) => {
+      if (!node || typeof node !== 'object') return node;
+      if (visited.has(node)) {
+        return {
+          blockId: '',
+          type: BLOCK_TYPES.PARAGRAPH,
+          content: '',
+          attributes: {},
+          parentId: null,
+          order: 0,
+          children: [],
+        };
+      }
+      visited.add(node);
+
+      try {
+        const rawAttrs =
+          node.attributes && typeof node.attributes === 'object' && !Array.isArray(node.attributes)
+            ? node.attributes
+            : {};
+        const safeAttrs = {};
+        for (const [key, val] of Object.entries(rawAttrs)) {
+          if (isRestrictedNodeKey(key)) continue;
+          if (typeof val === 'string') {
+            safeAttrs[key] = sanitizeClientText(val).trim();
+          } else if (typeof val === 'number' && Number.isFinite(val)) {
+            safeAttrs[key] = val;
+          } else if (typeof val === 'boolean') {
+            safeAttrs[key] = val;
+          }
+        }
+
+        const safeNode = {};
+        for (const [key, val] of Object.entries(node)) {
+          if (
+            key === 'content' ||
+            key === 'attributes' ||
+            key === 'children' ||
+            isRestrictedNodeKey(key)
+          ) {
+            continue;
+          }
+          if (key === 'blockId') {
+            safeNode.blockId = typeof val === 'string' ? sanitizeClientText(val).trim() : val;
+          } else if (key === 'parentId') {
+            safeNode.parentId =
+              val === null || val === undefined
+                ? null
+                : typeof val === 'string'
+                  ? sanitizeClientText(val).trim()
+                  : val;
+          } else {
+            safeNode[key] = val;
+          }
+        }
+
+        safeNode.content =
+          node.type === BLOCK_TYPES.CODE
+            ? sanitizeClientCodeText(node.content)
+            : sanitizeClientText(node.content);
+        safeNode.attributes = safeAttrs;
+        safeNode.children = sanitizeAstNodesClient(node.children || [], visited);
+
+        return safeNode;
+      } finally {
+        visited.delete(node);
+      }
+    });
+  } finally {
+    visited.delete(nodes);
+  }
 }
 
 function generateBlockId() {

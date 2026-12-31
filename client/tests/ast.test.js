@@ -196,3 +196,42 @@ test('client XSS sanitizers strip dangerous tags, entity-decoded scripts, unsafe
     'evil() x() msg() y() ok'
   );
 });
+
+test('sanitizeClientCodeText blocks nested tag reconstruction and sanitizeAstNodesClient scrubs node-level secrets and cycles', () => {
+  assert.equal(
+    sanitizeClientCodeText('<scr<script>ipt>alert(1)</script>const ok: Array<string> = [];'),
+    'alert(1)const ok: Array<string> = [];'
+  );
+  assert.equal(
+    sanitizeClientCodeText('<scrjavascript:ipt>steal()</script><ifra<iframe>me src=x></iframe>'),
+    'steal()'
+  );
+
+  const rawNode = JSON.parse(
+    '{"blockId":"<script>x()</script>b-safe","type":"paragraph","content":"Clean","attributes":{"ok":true},"accessKey":"raw-secret","accessKeyHash":"hash","accessSalt":"salt","__v":3,"$where":"1==1","__proto__":{"admin":true},"parentId":null,"order":0,"children":[]}'
+  );
+  const [sanitizedNode] = sanitizeAstNodesClient([rawNode]);
+  assert.equal(sanitizedNode.blockId, 'b-safe');
+  assert.equal(sanitizedNode.accessKey, undefined);
+  assert.equal(sanitizedNode.accessKeyHash, undefined);
+  assert.equal(sanitizedNode.accessSalt, undefined);
+  assert.equal(sanitizedNode.__v, undefined);
+  assert.equal(sanitizedNode.$where, undefined);
+  assert.equal({}.admin, undefined);
+
+  const cyclicNode = {
+    blockId: 'cyclic-1',
+    type: BLOCK_TYPES.CALLOUT,
+    content: '<script>evil()</script>Root',
+    attributes: {},
+    parentId: null,
+    order: 0,
+    children: [],
+  };
+  cyclicNode.children.push(cyclicNode);
+
+  const [sanitizedCycle] = sanitizeAstNodesClient([cyclicNode]);
+  assert.equal(sanitizedCycle.content, 'Root');
+  assert.equal(sanitizedCycle.children[0].blockId, '');
+  assert.deepEqual(sanitizedCycle.children[0].children, []);
+});

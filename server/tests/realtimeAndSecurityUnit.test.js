@@ -1126,3 +1126,117 @@ test('app sets trust proxy, normalizes CORS origins, reports DB readiness, and r
     else process.env.MONGO_URI = prevMongoUri;
   }
 });
+
+test('sanitizeCodeText blocks nested tag/URI reconstruction and sanitizeAstBlocks guards circular AST references', () => {
+  assert.equal(
+    sanitizeCodeText('<scr<script>ipt>alert(1)</script>const ok: Array<string> = [];'),
+    'alert(1)const ok: Array<string> = [];'
+  );
+  assert.equal(
+    sanitizeCodeText('<scrjavascript:ipt>steal()</script><ifra<iframe>me src=x></iframe>'),
+    'steal()'
+  );
+
+  const cyclicNode = {
+    blockId: uuidv4(),
+    type: 'callout',
+    content: '<script>xss()</script>Cycle root',
+    attributes: { accessKeyHash: 'secret', note: '<b>safe</b>' },
+    parentId: null,
+    order: 0,
+    children: [],
+  };
+  cyclicNode.children.push(cyclicNode);
+
+  assert.doesNotThrow(() => sanitizeAstBlocks([cyclicNode]));
+  assert.equal(cyclicNode.content, 'Cycle root');
+  assert.deepEqual(cyclicNode.attributes, { note: 'safe' });
+  assert.throws(() => validateAndNormalizeAst([cyclicNode]), /Circular/);
+});
+
+test('sanitizeYDocAst scrubs hidden/operator keys from yMeta and syncGateway sanitizes block lock IDs', async () => {
+  const ydoc = new Y.Doc();
+  const blockId = uuidv4();
+  ydoc.transact(() => {
+    const yMeta = ydoc.getMap('meta');
+    yMeta.set('title', 'Hardened Spec');
+    yMeta.set('accessKeyHash', 'leaked-hash');
+    yMeta.set('accessSalt', 'leaked-salt');
+    yMeta.set('$where', '1 == 1');
+  }, 'remote');
+
+  assert.equal(sanitizeYDocAst(ydoc, 'server-sanitize'), true);
+  assert.equal(ydoc.getMap('meta').get('title'), 'Hardened Spec');
+  assert.equal(ydoc.getMap('meta').has('accessKeyHash'), false);
+  assert.equal(ydoc.getMap('meta').has('accessSalt'), false);
+  assert.equal(ydoc.getMap('meta').has('$where'), false);
+  assert.equal(sanitizeYDocAst(ydoc, 'server-sanitize'), false);
+  ydoc.destroy();
+
+  const docId = '507f1f77bcf86cd799439066';
+  const mockDocumentModel = {
+    findById() {
+      return {
+        select() {
+          return Promise.resolve({
+            _id: docId,
+            title: 'Lock Guard Spec',
+            visibility: 'workspace',
+            version: 1,
+            rootBlocks: [
+              {
+                blockId,
+                type: 'paragraph',
+                content: 'Body',
+                attributes: {},
+                parentId: null,
+                order: 0,
+                children: [],
+              },
+            ],
+            markModified() {},
+            async save() {},
+          });
+        },
+      };
+    },
+  };
+
+  const httpServer = http.createServer();
+  const gateway = attachSyncGateway(httpServer, {
+    DocumentModel: mockDocumentModel,
+    persistDebounceMs: 60_000,
+  });
+
+  await new Promise((resolve) => httpServer.listen(0, resolve));
+  const { port } = httpServer.address();
+  const client = ioClient(`http://127.0.0.1:${port}`, { transports: ['websocket'] });
+
+  try {
+    await new Promise((resolve) => client.once('connect', resolve));
+    const initPromise = new Promise((resolve) => client.once('yjs:init', resolve));
+    client.emit('join-document', { docId, user: { userId: 'u-lock', name: 'Tester' } });
+    await initPromise;
+
+    client.emit('block:lock', { blockId: '<script>alert(1)</script>' });
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    assert.deepEqual(gateway.lockManager.getRoomLocks(docId), {});
+
+    const lockPromise = new Promise((resolve) => client.once('locks:state', resolve));
+    client.emit('block:lock', { blockId: `<b>${blockId}</b>` });
+    const lockPayload = await lockPromise;
+    assert.ok(lockPayload.locks[blockId]);
+  } finally {
+    for (const room of gateway.rooms.values()) {
+      if (room.persistTimer) {
+        clearTimeout(room.persistTimer);
+        room.persistTimer = null;
+      }
+      room.ydoc.destroy();
+    }
+    gateway.rooms.clear();
+    client.disconnect();
+    gateway.io.close();
+    await new Promise((resolve) => httpServer.close(resolve));
+  }
+});

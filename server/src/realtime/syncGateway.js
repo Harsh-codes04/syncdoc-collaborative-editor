@@ -416,8 +416,11 @@ export function attachSyncGateway(httpServer, options = {}) {
     socket.on('block:lock', (payload = {}) => {
       if (!isPlainObjectPayload(payload)) return;
       const docId = socket.data.docId;
-      const blockId = payload.blockId;
-      if (!docId || typeof blockId !== 'string' || !blockId) return;
+      const blockId =
+        typeof payload.blockId === 'string'
+          ? sanitizePlainText(payload.blockId).trim().slice(0, 64)
+          : '';
+      if (!docId || !blockId) return;
 
       const user = socket.data.user || {
         userId: socket.id,
@@ -440,8 +443,11 @@ export function attachSyncGateway(httpServer, options = {}) {
     socket.on('block:unlock', (payload = {}) => {
       if (!isPlainObjectPayload(payload)) return;
       const docId = socket.data.docId;
-      const blockId = payload.blockId;
-      if (!docId || typeof blockId !== 'string' || !blockId) return;
+      const blockId =
+        typeof payload.blockId === 'string'
+          ? sanitizePlainText(payload.blockId).trim().slice(0, 64)
+          : '';
+      if (!docId || !blockId) return;
 
       if (lockManager.releaseLock(docId, blockId, socket.id)) {
         emitLocks(docId);
