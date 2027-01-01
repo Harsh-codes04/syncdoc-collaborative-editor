@@ -42,6 +42,7 @@ import {
   createNodeSelectionState,
   findAstNodeLocation,
   formatAstPathLabel,
+  formatSelectionRangeLabel,
   getAdjacentAstNodeTarget,
   getAstBoundaryNodeTarget,
   getAstOutlineButtonLabel,
@@ -152,6 +153,7 @@ export default function EditorPage() {
   const preservingPreferredColumnRef = useRef(false);
   const blockInputRefs = useRef(new Map());
   const outlineItemRefs = useRef(new Map());
+  const outlineTriggerRef = useRef(null);
   const exportContainerRef = useRef(null);
   const exportTriggerRef = useRef(null);
   const exportItemRefs = useRef([]);
@@ -589,13 +591,23 @@ export default function EditorPage() {
       const nextBlocks = deleteBlockFromTree(prevBlocks, blockId);
       rootBlocksRef.current = nextBlocks;
       setRootBlocks(nextBlocks);
-      setActiveSelection((prevSel) => {
-        const nextSel = reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks);
-        if (prevSel?.pathBlockIds?.includes(blockId) && !fallbackTarget) {
-          syncPresenceSelection(null);
-        }
-        return nextSel;
-      });
+      const prevSel = activeSelectionRef.current;
+      const nextSel = reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks);
+      activeSelectionRef.current = nextSel;
+      setActiveSelection(nextSel);
+      if (prevSel?.pathBlockIds?.includes(blockId) && !fallbackTarget) {
+        syncPresenceSelection(null);
+      } else if (
+        prevSel &&
+        nextSel &&
+        (nextSel.blockId !== prevSel.blockId ||
+          nextSel.start !== prevSel.start ||
+          nextSel.end !== prevSel.end ||
+          nextSel.line !== prevSel.line ||
+          nextSel.column !== prevSel.column)
+      ) {
+        syncPresenceSelection(nextSel);
+      }
       if (fallbackTarget) {
         requestAnimationFrame(() => {
           focusBlockAtOffset(
@@ -985,6 +997,7 @@ export default function EditorPage() {
             </div>
 
             <button
+              ref={outlineTriggerRef}
               type="button"
               onClick={() =>
                 setShowOutline((prev) => {
@@ -1146,8 +1159,7 @@ export default function EditorPage() {
               ) : (
                 <>
                   <div
-                    role="status"
-                    aria-live="polite"
+                    role="region"
                     aria-label="Active AST cursor and selection bounds"
                     className="mb-7 flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-rule pb-3 font-technical text-[0.6875rem] text-ink-muted"
                   >
@@ -1169,9 +1181,7 @@ export default function EditorPage() {
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-3 text-ink-soft">
-                          <span>
-                            Ln {activeSelection.line}, Col {activeSelection.column}
-                          </span>
+                          <span>{formatSelectionRangeLabel(activeSelection)}</span>
                           <span>
                             {activeSelection.isCollapsed
                               ? `${activeSelection.start}/${activeSelection.contentLength}`
@@ -1225,6 +1235,14 @@ export default function EditorPage() {
               <aside
                 id={outlinePanelId}
                 aria-label="AST structure outline"
+                onKeyDown={(event) => {
+                  if (event.key === 'Escape') {
+                    event.preventDefault();
+                    setShowOutline(false);
+                    setSrAnnouncement('AST outline closed');
+                    outlineTriggerRef.current?.focus();
+                  }
+                }}
                 className="spec-sheet w-full shrink-0 rounded-[3px] lg:sticky lg:top-[4.25rem] lg:w-64"
               >
                 <div className="flex items-center justify-between border-b border-rule bg-stone/60 px-3.5 py-2.5">

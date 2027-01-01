@@ -11,6 +11,7 @@ import {
   findAstNodeLocation,
   flattenAstNodes,
   formatAstPathLabel,
+  formatSelectionRangeLabel,
   getAdjacentAstNodeTarget,
   getAstBlockIdFromElement,
   getAstBoundaryNodeTarget,
@@ -417,4 +418,56 @@ test('getAstOutlineNavigationTarget and getAstOutlineButtonLabel support keyboar
     'Section 1, heading: Architecture Spec, selected characters 0 to 12'
   );
   assert.equal(getAstOutlineButtonLabel(list, [2], null), 'Section 3, list: empty');
+});
+
+test('clampSelectionBounds and formatSelectionRangeLabel track multi-line selection spans accurately', () => {
+  const { tree, nestedPara } = buildSampleTree();
+  nestedPara.content = 'Line one\nLine two\nLine three';
+
+  const collapsed = clampSelectionBounds(nestedPara.content, 11, 11, 'none');
+  assert.equal(collapsed.startLine, 2);
+  assert.equal(collapsed.startColumn, 3);
+  assert.equal(collapsed.endLine, 2);
+  assert.equal(collapsed.endColumn, 3);
+  assert.equal(collapsed.selectedLineCount, 0);
+  assert.equal(collapsed.lineCount, 3);
+  assert.equal(formatSelectionRangeLabel(collapsed), 'Ln 2, Col 3');
+
+  const singleLineRange = clampSelectionBounds(nestedPara.content, 9, 13, 'forward');
+  assert.equal(singleLineRange.selectedLineCount, 1);
+  assert.equal(formatSelectionRangeLabel(singleLineRange), 'Ln 2, Col 5');
+
+  const backwardMultiLine = createNodeSelectionState(tree, nestedPara.blockId, 24, 5, 'backward');
+  assert.equal(backwardMultiLine.start, 5);
+  assert.equal(backwardMultiLine.end, 24);
+  assert.equal(backwardMultiLine.direction, 'backward');
+  assert.equal(backwardMultiLine.startLine, 1);
+  assert.equal(backwardMultiLine.startColumn, 6);
+  assert.equal(backwardMultiLine.endLine, 3);
+  assert.equal(backwardMultiLine.endColumn, 7);
+  assert.equal(backwardMultiLine.selectedLineCount, 3);
+  assert.equal(backwardMultiLine.lineCount, 3);
+  assert.equal(
+    formatSelectionRangeLabel(backwardMultiLine),
+    'Ln 1:6\u20133:7 (3 lines)'
+  );
+  assert.equal(formatSelectionRangeLabel(null), '');
+
+  assert.equal(
+    getAstOutlineButtonLabel(nestedPara, [1, 0], backwardMultiLine),
+    'Section 2.1, paragraph: Line one Line two Line three, selected characters 5 to 24 across lines 1 to 3'
+  );
+
+  // Reconciling after a remote multi-line insert updates start/end lines and span count.
+  const nextTree = structuredClone(tree);
+  nextTree[1].children[0].content = 'Header\nLine one\nLine two\nLine three';
+  const reconciled = reconcileSelectionAfterAstChange(backwardMultiLine, nextTree, tree);
+  assert.equal(reconciled.startLine, 2);
+  assert.equal(reconciled.endLine, 4);
+  assert.equal(reconciled.selectedLineCount, 3);
+  assert.equal(reconciled.lineCount, 4);
+
+  const emptyBounds = clampSelectionBounds('', 0, 0);
+  assert.equal(emptyBounds.lineCount, 1);
+  assert.equal(emptyBounds.selectedLineCount, 0);
 });

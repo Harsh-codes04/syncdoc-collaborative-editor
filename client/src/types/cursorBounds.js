@@ -108,18 +108,41 @@ export function clampSelectionBounds(
 
   const caretOffset = normalizedDirection === 'backward' ? start : end;
   const { line, column } = computeLineAndColumn(text, caretOffset);
+  const startPos = computeLineAndColumn(text, start);
+  const endPos = computeLineAndColumn(text, end);
+  const isCollapsed = start === end;
+  const selectedLineCount = isCollapsed ? 0 : endPos.line - startPos.line + 1;
+  const lineCount = text.split('\n').length;
 
   return {
     start,
     end,
     direction: normalizedDirection,
     caretOffset,
-    isCollapsed: start === end,
+    isCollapsed,
     selectionLength: end - start,
     line,
     column,
+    startLine: startPos.line,
+    startColumn: startPos.column,
+    endLine: endPos.line,
+    endColumn: endPos.column,
+    selectedLineCount,
+    lineCount,
     contentLength: maxLen,
   };
+}
+
+/**
+ * Formats active cursor or selection bounds for status bars and tooltips,
+ * showing the full start/end line:column span when a selection covers multiple lines.
+ */
+export function formatSelectionRangeLabel(selectionState) {
+  if (!selectionState) return '';
+  if (!selectionState.isCollapsed && selectionState.selectedLineCount > 1) {
+    return `Ln ${selectionState.startLine}:${selectionState.startColumn}\u2013${selectionState.endLine}:${selectionState.endColumn} (${selectionState.selectedLineCount} lines)`;
+  }
+  return `Ln ${selectionState.line}, Col ${selectionState.column}`;
 }
 
 export function createNodeSelectionState(
@@ -579,9 +602,13 @@ export function getAstOutlineButtonLabel(node, pathIndices = [], activeSelection
       .slice(0, 60) || 'empty';
   let boundsSuffix = '';
   if (activeSelection) {
-    boundsSuffix = activeSelection.isCollapsed
-      ? `, cursor at line ${activeSelection.line} column ${activeSelection.column}`
-      : `, selected characters ${activeSelection.start} to ${activeSelection.end}`;
+    if (activeSelection.isCollapsed) {
+      boundsSuffix = `, cursor at line ${activeSelection.line} column ${activeSelection.column}`;
+    } else if (activeSelection.selectedLineCount > 1) {
+      boundsSuffix = `, selected characters ${activeSelection.start} to ${activeSelection.end} across lines ${activeSelection.startLine} to ${activeSelection.endLine}`;
+    } else {
+      boundsSuffix = `, selected characters ${activeSelection.start} to ${activeSelection.end}`;
+    }
   }
   return `Section ${pathLabel}, ${typeLabel}: ${preview}${boundsSuffix}`;
 }

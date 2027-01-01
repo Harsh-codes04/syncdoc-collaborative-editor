@@ -16,7 +16,11 @@ import {
   CONTAINER_TYPES,
   QUICK_ADD_OPTIONS,
 } from '../types/ast.js';
-import { classifyAstBlockBlur, getAstNavigationIntent } from '../types/cursorBounds.js';
+import {
+  classifyAstBlockBlur,
+  formatSelectionRangeLabel,
+  getAstNavigationIntent,
+} from '../types/cursorBounds.js';
 
 const HEADING_STYLES = {
   1: 'font-editorial text-[1.75rem] sm:text-[2.1rem] font-semibold leading-[1.18] tracking-[-0.025em] text-ink',
@@ -504,7 +508,11 @@ function BlockRenderer({
 
           {isActiveBlock && (
             <span
-              title="Active cursor position in AST block"
+              title={
+                activeSelection.selectedLineCount > 1
+                  ? formatSelectionRangeLabel(activeSelection)
+                  : 'Active cursor position in AST block'
+              }
               className="font-technical rounded-[2px] border border-pine-line bg-pine-wash px-1.5 py-px text-[0.6875rem] font-medium text-pine"
             >
               {activeSelection.isCollapsed
