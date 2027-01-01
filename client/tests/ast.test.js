@@ -3,11 +3,17 @@ import assert from 'node:assert/strict';
 import * as Y from 'yjs';
 import {
   BLOCK_TYPES,
+  CONVERTIBLE_BLOCK_TYPES,
   appendChildBlockInTree,
+  changeBlockTypeInTree,
   countAstBlocks,
   createBlockNode,
   deleteBlockFromTree,
+  getConvertibleBlockTypes,
+  getDefaultAttributesForType,
+  getSiblingMoveAvailability,
   insertBlockAfterInTree,
+  moveBlockInTree,
   reconcileAstWithPrev,
   sanitizeAstNodesClient,
   sanitizeClientCodeText,
@@ -234,4 +240,114 @@ test('sanitizeClientCodeText blocks nested tag reconstruction and sanitizeAstNod
   assert.equal(sanitizedCycle.content, 'Root');
   assert.equal(sanitizedCycle.children[0].blockId, '');
   assert.deepEqual(sanitizedCycle.children[0].children, []);
+});
+
+test('moveBlockInTree and getSiblingMoveAvailability reorder root and nested siblings safely', () => {
+  const h1 = createBlockNode(BLOCK_TYPES.HEADING, null, 0);
+  const callout = createBlockNode(BLOCK_TYPES.CALLOUT, null, 1);
+  const childA = createBlockNode(BLOCK_TYPES.PARAGRAPH, callout.blockId, 0);
+  const childB = createBlockNode(BLOCK_TYPES.QUOTE, callout.blockId, 1);
+  callout.children = [childA, childB];
+  const tail = createBlockNode(BLOCK_TYPES.PARAGRAPH, null, 2);
+
+  let tree = [h1, callout, tail];
+  assert.deepEqual(getSiblingMoveAvailability(tree, h1.blockId), {
+    canMoveUp: false,
+    canMoveDown: true,
+  });
+  assert.deepEqual(getSiblingMoveAvailability(tree, tail.blockId), {
+    canMoveUp: true,
+    canMoveDown: false,
+  });
+  assert.deepEqual(getSiblingMoveAvailability(tree, childA.blockId), {
+    canMoveUp: false,
+    canMoveDown: true,
+  });
+  assert.deepEqual(getSiblingMoveAvailability(tree, childB.blockId), {
+    canMoveUp: true,
+    canMoveDown: false,
+  });
+  assert.deepEqual(getSiblingMoveAvailability(tree, 'missing-id'), {
+    canMoveUp: false,
+    canMoveDown: false,
+  });
+
+  // Boundary no-ops and invalid directions return the original tree reference.
+  assert.equal(moveBlockInTree(tree, h1.blockId, 'up'), tree);
+  assert.equal(moveBlockInTree(tree, tail.blockId, 'down'), tree);
+  assert.equal(moveBlockInTree(tree, h1.blockId, 'sideways'), tree);
+
+  // Move callout up above h1 while keeping untouched tail identity.
+  tree = moveBlockInTree(tree, callout.blockId, 'up');
+  assert.equal(tree[0].blockId, callout.blockId);
+  assert.equal(tree[0].order, 0);
+  assert.equal(tree[1].blockId, h1.blockId);
+  assert.equal(tree[1].order, 1);
+  assert.equal(tree[2], tail);
+  assert.equal(tree[2].order, 2);
+
+  // Reorder nested children inside callout while preserving h1 and tail references.
+  const prevH1 = tree[1];
+  tree = moveBlockInTree(tree, childB.blockId, 'up');
+  assert.equal(tree[1], prevH1);
+  assert.equal(tree[2], tail);
+  assert.equal(tree[0].children[0].blockId, childB.blockId);
+  assert.equal(tree[0].children[0].order, 0);
+  assert.equal(tree[0].children[0].parentId, callout.blockId);
+  assert.equal(tree[0].children[1].blockId, childA.blockId);
+  assert.equal(tree[0].children[1].order, 1);
+
+  tree = moveBlockInTree(tree, childB.blockId, 'down');
+  assert.equal(tree[0].children[0].blockId, childA.blockId);
+  assert.equal(tree[0].children[1].blockId, childB.blockId);
+});
+
+test('getConvertibleBlockTypes and changeBlockTypeInTree enforce AST invariants and normalize attributes', () => {
+  const leafPara = createBlockNode(BLOCK_TYPES.PARAGRAPH, null, 0);
+  leafPara.content = 'Safe note <script>alert(1)</script>';
+  const parentCallout = createBlockNode(BLOCK_TYPES.CALLOUT, null, 1);
+  const childPara = createBlockNode(BLOCK_TYPES.PARAGRAPH, parentCallout.blockId, 0);
+  childPara.content = 'Nested child';
+  parentCallout.children = [childPara];
+  const list = createBlockNode(BLOCK_TYPES.LIST, null, 2);
+  const item = createBlockNode(BLOCK_TYPES.LIST_ITEM, list.blockId, 0);
+  list.children = [item];
+
+  assert.deepEqual(getConvertibleBlockTypes(leafPara), CONVERTIBLE_BLOCK_TYPES);
+  assert.equal(getConvertibleBlockTypes(parentCallout).includes(BLOCK_TYPES.CODE), false);
+  assert.deepEqual(getConvertibleBlockTypes(list), []);
+  assert.deepEqual(getConvertibleBlockTypes(item), []);
+  assert.deepEqual(getConvertibleBlockTypes(null), []);
+
+  assert.deepEqual(getDefaultAttributesForType(BLOCK_TYPES.HEADING, { level: 9 }), {
+    level: 2,
+  });
+  assert.deepEqual(getDefaultAttributesForType(BLOCK_TYPES.CODE, { language: '  ' }), {
+    language: 'javascript',
+  });
+
+  let tree = [leafPara, parentCallout, list];
+  // Illegal conversions return original tree reference.
+  assert.equal(changeBlockTypeInTree(tree, list.blockId, BLOCK_TYPES.PARAGRAPH), tree);
+  assert.equal(changeBlockTypeInTree(tree, item.blockId, BLOCK_TYPES.QUOTE), tree);
+  assert.equal(changeBlockTypeInTree(tree, parentCallout.blockId, BLOCK_TYPES.CODE), tree);
+  assert.equal(changeBlockTypeInTree(tree, leafPara.blockId, 'unknown'), tree);
+  assert.equal(changeBlockTypeInTree(tree, leafPara.blockId, BLOCK_TYPES.PARAGRAPH), tree);
+
+  // Convert leaf paragraph to heading (default level 2) then to code (default language javascript).
+  tree = changeBlockTypeInTree(tree, leafPara.blockId, BLOCK_TYPES.HEADING);
+  assert.equal(tree[0].type, BLOCK_TYPES.HEADING);
+  assert.equal(tree[0].attributes.level, 2);
+  assert.equal(tree[1], parentCallout);
+
+  tree = changeBlockTypeInTree(tree, leafPara.blockId, BLOCK_TYPES.CODE);
+  assert.equal(tree[0].type, BLOCK_TYPES.CODE);
+  assert.equal(tree[0].attributes.language, 'javascript');
+  assert.equal(tree[0].content.includes('<script>'), false);
+
+  // Convert container with children to quote, preserving nested children and parentId.
+  tree = changeBlockTypeInTree(tree, parentCallout.blockId, BLOCK_TYPES.QUOTE);
+  assert.equal(tree[1].type, BLOCK_TYPES.QUOTE);
+  assert.equal(tree[1].children.length, 1);
+  assert.equal(tree[1].children[0].parentId, parentCallout.blockId);
 });

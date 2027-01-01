@@ -37,6 +37,60 @@ export const CODE_LANGUAGES = [
   'markdown',
 ];
 
+export const CONVERTIBLE_BLOCK_TYPES = [
+  BLOCK_TYPES.PARAGRAPH,
+  BLOCK_TYPES.HEADING,
+  BLOCK_TYPES.CODE,
+  BLOCK_TYPES.CALLOUT,
+  BLOCK_TYPES.QUOTE,
+];
+
+const HEADING_LEVEL_SET = new Set([1, 2, 3]);
+const CONVERTIBLE_TYPE_SET = new Set(CONVERTIBLE_BLOCK_TYPES);
+
+/**
+ * Returns the block types a node can safely convert into without violating
+ * AST invariants (lists/list-items stay locked, and blocks with children
+ * cannot become code blocks).
+ */
+export function getConvertibleBlockTypes(node) {
+  if (!node || typeof node !== 'object') return [];
+  if (node.type === BLOCK_TYPES.LIST || node.type === BLOCK_TYPES.LIST_ITEM) {
+    return [];
+  }
+  const hasChildren = Array.isArray(node.children) && node.children.length > 0;
+  return hasChildren
+    ? CONVERTIBLE_BLOCK_TYPES.filter((type) => type !== BLOCK_TYPES.CODE)
+    : [...CONVERTIBLE_BLOCK_TYPES];
+}
+
+export function getDefaultAttributesForType(type, existingAttributes = {}) {
+  const safeExisting =
+    existingAttributes &&
+    typeof existingAttributes === 'object' &&
+    !Array.isArray(existingAttributes)
+      ? existingAttributes
+      : {};
+
+  if (type === BLOCK_TYPES.HEADING) {
+    return {
+      ...safeExisting,
+      level: HEADING_LEVEL_SET.has(safeExisting.level) ? safeExisting.level : 2,
+    };
+  }
+  if (type === BLOCK_TYPES.CODE) {
+    const rawLang =
+      typeof safeExisting.language === 'string'
+        ? safeExisting.language.trim().toLowerCase()
+        : '';
+    return {
+      ...safeExisting,
+      language: rawLang || 'javascript',
+    };
+  }
+  return { ...safeExisting };
+}
+
 const CONTROL_CHAR_PATTERN =
   /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E\u2060\uFEFF]/g;
 const UNSAFE_URI_PATTERN =
@@ -410,6 +464,137 @@ export function deleteBlockFromTree(nodes, targetBlockId, parentId = null) {
       changed = true;
       return { ...node, children: nextChildren };
     }
+    return node;
+  });
+
+  return changed ? next : nodes;
+}
+
+/**
+ * Reports whether `targetBlockId` can move up or down among its current siblings.
+ */
+export function getSiblingMoveAvailability(nodes = [], targetBlockId) {
+  if (!Array.isArray(nodes) || !targetBlockId) {
+    return { canMoveUp: false, canMoveDown: false };
+  }
+
+  const index = nodes.findIndex((node) => node.blockId === targetBlockId);
+  if (index !== -1) {
+    return {
+      canMoveUp: index > 0,
+      canMoveDown: index < nodes.length - 1,
+    };
+  }
+
+  for (const node of nodes) {
+    if (node.children?.length) {
+      const nested = getSiblingMoveAvailability(node.children, targetBlockId);
+      if (nested.canMoveUp || nested.canMoveDown) {
+        return nested;
+      }
+      if (findBlockExists(node.children, targetBlockId)) {
+        return nested;
+      }
+    }
+  }
+
+  return { canMoveUp: false, canMoveDown: false };
+}
+
+function findBlockExists(nodes = [], targetBlockId) {
+  for (const node of nodes) {
+    if (node.blockId === targetBlockId) return true;
+    if (node.children?.length && findBlockExists(node.children, targetBlockId)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Reorders `targetBlockId` one slot up or down among its siblings while
+ * normalizing `order` indices and preserving untouched sibling references.
+ */
+export function moveBlockInTree(nodes = [], targetBlockId, direction, parentId = null) {
+  if (!Array.isArray(nodes) || !targetBlockId) return nodes;
+  if (direction !== 'up' && direction !== 'down') return nodes;
+
+  const index = nodes.findIndex((node) => node.blockId === targetBlockId);
+  if (index !== -1) {
+    const targetIndex = direction === 'up' ? index - 1 : index + 1;
+    if (targetIndex < 0 || targetIndex >= nodes.length) {
+      return nodes;
+    }
+    const reordered = [...nodes];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIndex, 0, moved);
+    return normalizeSiblingOrder(reordered, parentId);
+  }
+
+  let changed = false;
+  const next = nodes.map((node) => {
+    if (!node.children?.length || changed) {
+      return node;
+    }
+    const updatedChildren = moveBlockInTree(
+      node.children,
+      targetBlockId,
+      direction,
+      node.blockId
+    );
+    if (updatedChildren !== node.children) {
+      changed = true;
+      return { ...node, children: updatedChildren };
+    }
+    return node;
+  });
+
+  return changed ? next : nodes;
+}
+
+/**
+ * Converts a block to `nextType` when allowed by AST invariants, normalizing
+ * type-specific default attributes and re-sanitizing content on code/prose transitions.
+ */
+export function changeBlockTypeInTree(nodes = [], targetBlockId, nextType) {
+  if (!Array.isArray(nodes) || !targetBlockId || !CONVERTIBLE_TYPE_SET.has(nextType)) {
+    return nodes;
+  }
+
+  let changed = false;
+  const next = nodes.map((node) => {
+    if (node.blockId === targetBlockId) {
+      const allowed = getConvertibleBlockTypes(node);
+      if (node.type === nextType || !allowed.includes(nextType)) {
+        return node;
+      }
+      changed = true;
+      const nextContent =
+        nextType === BLOCK_TYPES.CODE
+          ? sanitizeClientCodeText(node.content)
+          : node.type === BLOCK_TYPES.CODE
+            ? sanitizeClientText(node.content)
+            : node.content;
+      return {
+        ...node,
+        type: nextType,
+        content: nextContent,
+        attributes: getDefaultAttributesForType(nextType, node.attributes),
+      };
+    }
+
+    if (node.children?.length && !changed) {
+      const updatedChildren = changeBlockTypeInTree(
+        node.children,
+        targetBlockId,
+        nextType
+      );
+      if (updatedChildren !== node.children) {
+        changed = true;
+        return { ...node, children: updatedChildren };
+      }
+    }
+
     return node;
   });
 

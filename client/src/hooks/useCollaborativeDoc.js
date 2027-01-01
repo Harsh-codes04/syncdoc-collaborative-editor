@@ -8,9 +8,11 @@ import {
   applyTitleEditToYDoc,
   appendChildBlockInYDoc,
   appendRootBlockInYDoc,
+  changeBlockTypeInYDoc,
   deleteBlockFromYDoc,
   extractAstFromYDoc,
   insertBlockAfterInYDoc,
+  moveBlockInYDoc,
 } from '../types/yjsAstBridge.js';
 
 const SOCKET_URL = (import.meta.env?.VITE_API_URL || '').replace(/\/$/, '');
@@ -311,6 +313,18 @@ export function useCollaborativeDoc({
     }
   }, []);
 
+  const syncLocalMoveBlock = useCallback((blockId, direction) => {
+    if (ydocRef.current) {
+      moveBlockInYDoc(ydocRef.current, blockId, direction, 'local');
+    }
+  }, []);
+
+  const syncLocalChangeBlockType = useCallback((blockId, nextType) => {
+    if (ydocRef.current) {
+      changeBlockTypeInYDoc(ydocRef.current, blockId, nextType, 'local');
+    }
+  }, []);
+
   const flushToServer = useCallback(() => {
     if (socketRef.current?.connected) {
       socketRef.current.emit('doc:flush');
@@ -337,6 +351,8 @@ export function useCollaborativeDoc({
     syncLocalAppendChild,
     syncLocalAppendRoot,
     syncLocalDelete,
+    syncLocalMoveBlock,
+    syncLocalChangeBlockType,
     flushToServer,
   };
 }

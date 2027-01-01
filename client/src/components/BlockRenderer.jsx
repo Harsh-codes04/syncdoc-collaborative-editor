@@ -1,5 +1,7 @@
 import { memo, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   Code2,
   Copy,
@@ -15,6 +17,7 @@ import {
   CODE_LANGUAGES,
   CONTAINER_TYPES,
   QUICK_ADD_OPTIONS,
+  getConvertibleBlockTypes,
 } from '../types/ast.js';
 import {
   classifyAstBlockBlur,
@@ -61,6 +64,8 @@ function BlockRenderer({
   node,
   depth = 0,
   parentType = null,
+  canMoveUp = false,
+  canMoveDown = false,
   locks = {},
   currentUserId = '',
   activeSelection = null,
@@ -70,6 +75,8 @@ function BlockRenderer({
   onUpdate,
   onAddAfter,
   onAddChild,
+  onMoveBlock,
+  onChangeBlockType,
   onDelete,
   onFocusBlock,
   onBlurBlock,
@@ -180,6 +187,21 @@ function BlockRenderer({
   }
 
   function handleTextareaKeyDown(e) {
+    if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+      if (e.key === 'ArrowUp' && canMoveUp && !isLockedByOther) {
+        e.preventDefault();
+        isVerticalKeyNavRef.current = false;
+        onMoveBlock?.(node.blockId, 'up');
+        return;
+      }
+      if (e.key === 'ArrowDown' && canMoveDown && !isLockedByOther) {
+        e.preventDefault();
+        isVerticalKeyNavRef.current = false;
+        onMoveBlock?.(node.blockId, 'down');
+        return;
+      }
+    }
+
     const isPlainVerticalKey =
       (e.key === 'ArrowUp' || e.key === 'ArrowDown') &&
       !e.ctrlKey &&
@@ -417,12 +439,14 @@ function BlockRenderer({
 
     return (
       <div className={`mt-3 space-y-2 border-l ${borderColorClass} pl-4`}>
-        {node.children?.map((child) => (
+        {node.children?.map((child, childIdx) => (
           <BlockRenderer
             key={child.blockId}
             node={child}
             depth={depth + 1}
             parentType={node.type}
+            canMoveUp={childIdx > 0}
+            canMoveDown={childIdx < node.children.length - 1}
             locks={locks}
             currentUserId={currentUserId}
             activeSelection={activeSelection}
@@ -432,6 +456,8 @@ function BlockRenderer({
             onUpdate={onUpdate}
             onAddAfter={onAddAfter}
             onAddChild={onAddChild}
+            onMoveBlock={onMoveBlock}
+            onChangeBlockType={onChangeBlockType}
             onDelete={onDelete}
             onFocusBlock={onFocusBlock}
             onBlurBlock={onBlurBlock}
@@ -577,28 +603,72 @@ function BlockRenderer({
           ))}
         </div>
 
-        <button
-          type="button"
-          disabled={isLockedByOther}
-          onClick={() => onDelete(node.blockId)}
-          aria-label={`Delete ${TYPE_LABELS[node.type] || 'block'} block`}
-          className="inline-flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-muted hover:border-oxblood-line hover:bg-oxblood-wash hover:text-oxblood disabled:pointer-events-none disabled:opacity-30 transition-colors"
-        >
-          <Trash2 className="h-3 w-3" aria-hidden="true" />
-          <span className="sr-only sm:not-sr-only">Delete</span>
-        </button>
+        <div className="flex items-center gap-1">
+          {getConvertibleBlockTypes(node).length > 0 && onChangeBlockType && (
+            <>
+              <label htmlFor={`type-${node.blockId}`} className="visually-hidden">
+                {`Convert ${TYPE_LABELS[node.type] || 'block'} type`}
+              </label>
+              <select
+                id={`type-${node.blockId}`}
+                disabled={isLockedByOther}
+                value={node.type}
+                onChange={(e) => onChangeBlockType(node.blockId, e.target.value)}
+                className="font-technical rounded-[2px] border border-rule bg-sheet px-1.5 py-0.5 text-[0.6875rem] text-ink-soft hover:border-rule-strong hover:text-ink disabled:opacity-40"
+              >
+                {getConvertibleBlockTypes(node).map((typeOption) => (
+                  <option key={typeOption} value={typeOption}>
+                    {TYPE_LABELS[typeOption] || typeOption}
+                  </option>
+                ))}
+              </select>
+            </>
+          )}
+          <button
+            type="button"
+            disabled={isLockedByOther || !canMoveUp}
+            onClick={() => onMoveBlock?.(node.blockId, 'up')}
+            aria-label={`Move ${TYPE_LABELS[node.type] || 'block'} block up`}
+            title="Move block up (Alt+Up)"
+            className="inline-flex items-center rounded-[2px] border border-transparent p-0.5 text-ink-muted hover:border-rule hover:bg-stone hover:text-ink disabled:pointer-events-none disabled:opacity-30 transition-colors"
+          >
+            <ArrowUp className="h-3 w-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={isLockedByOther || !canMoveDown}
+            onClick={() => onMoveBlock?.(node.blockId, 'down')}
+            aria-label={`Move ${TYPE_LABELS[node.type] || 'block'} block down`}
+            title="Move block down (Alt+Down)"
+            className="inline-flex items-center rounded-[2px] border border-transparent p-0.5 text-ink-muted hover:border-rule hover:bg-stone hover:text-ink disabled:pointer-events-none disabled:opacity-30 transition-colors"
+          >
+            <ArrowDown className="h-3 w-3" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            disabled={isLockedByOther}
+            onClick={() => onDelete(node.blockId)}
+            aria-label={`Delete ${TYPE_LABELS[node.type] || 'block'} block`}
+            className="inline-flex items-center gap-1 rounded-[2px] border border-transparent px-1.5 py-0.5 text-[0.6875rem] font-medium text-ink-muted hover:border-oxblood-line hover:bg-oxblood-wash hover:text-oxblood disabled:pointer-events-none disabled:opacity-30 transition-colors"
+          >
+            <Trash2 className="h-3 w-3" aria-hidden="true" />
+            <span className="sr-only sm:not-sr-only">Delete</span>
+          </button>
+        </div>
       </div>
 
       <div>{renderEditorInput()}</div>
 
       {!isContainer && node.children?.length > 0 && (
         <div className="mt-2 space-y-2 border-l border-rule pl-4">
-          {node.children.map((child) => (
+          {node.children.map((child, childIdx) => (
             <BlockRenderer
               key={child.blockId}
               node={child}
               depth={depth + 1}
               parentType={node.type}
+              canMoveUp={childIdx > 0}
+              canMoveDown={childIdx < node.children.length - 1}
               locks={locks}
               currentUserId={currentUserId}
               activeSelection={activeSelection}
@@ -608,6 +678,8 @@ function BlockRenderer({
               onUpdate={onUpdate}
               onAddAfter={onAddAfter}
               onAddChild={onAddChild}
+              onMoveBlock={onMoveBlock}
+              onChangeBlockType={onChangeBlockType}
               onDelete={onDelete}
               onFocusBlock={onFocusBlock}
               onBlurBlock={onBlurBlock}
@@ -645,6 +717,8 @@ function areBlockPropsEqual(prev, next) {
   if (prev.node !== next.node) return false;
   if (prev.depth !== next.depth) return false;
   if (prev.parentType !== next.parentType) return false;
+  if (prev.canMoveUp !== next.canMoveUp) return false;
+  if (prev.canMoveDown !== next.canMoveDown) return false;
   if (prev.currentUserId !== next.currentUserId) return false;
 
   const prevLock = prev.locks?.[prev.node.blockId];
@@ -691,6 +765,8 @@ function areBlockPropsEqual(prev, next) {
     prev.onUpdate === next.onUpdate &&
     prev.onAddAfter === next.onAddAfter &&
     prev.onAddChild === next.onAddChild &&
+    prev.onMoveBlock === next.onMoveBlock &&
+    prev.onChangeBlockType === next.onChangeBlockType &&
     prev.onDelete === next.onDelete &&
     prev.onFocusBlock === next.onFocusBlock &&
     prev.onBlurBlock === next.onBlurBlock &&

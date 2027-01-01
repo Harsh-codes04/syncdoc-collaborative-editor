@@ -31,10 +31,12 @@ import { useCollaborativeDoc } from '../hooks/useCollaborativeDoc.js';
 import {
   QUICK_ADD_OPTIONS,
   appendChildBlockInTree,
+  changeBlockTypeInTree,
   countAstBlocks,
   createBlockNode,
   deleteBlockFromTree,
   insertBlockAfterInTree,
+  moveBlockInTree,
   reconcileAstWithPrev,
   updateBlockInTree,
 } from '../types/ast.js';
@@ -300,6 +302,8 @@ export default function EditorPage() {
     syncLocalAppendChild,
     syncLocalAppendRoot,
     syncLocalDelete,
+    syncLocalMoveBlock,
+    syncLocalChangeBlockType,
     flushToServer,
   } = useCollaborativeDoc({
     docId: id,
@@ -626,6 +630,70 @@ export default function EditorPage() {
       setSrAnnouncement('Deleted block');
     },
     [focusBlockAtOffset, syncLocalDelete, syncPresenceSelection]
+  );
+
+  const handleMoveBlock = useCallback(
+    (blockId, direction) => {
+      const prevBlocks = rootBlocksRef.current;
+      const nextBlocks = moveBlockInTree(prevBlocks, blockId, direction);
+      if (nextBlocks === prevBlocks) return;
+
+      syncLocalMoveBlock(blockId, direction);
+      rootBlocksRef.current = nextBlocks;
+      setRootBlocks(nextBlocks);
+
+      const prevSel = activeSelectionRef.current;
+      const nextSel = reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks);
+      activeSelectionRef.current = nextSel;
+      setActiveSelection(nextSel);
+      if (nextSel && nextSel.blockId === blockId) {
+        syncPresenceSelection(nextSel);
+        requestAnimationFrame(() => {
+          focusBlockAtOffset(
+            nextSel.blockId,
+            nextSel.start,
+            nextSel.end,
+            nextSel.direction
+          );
+        });
+      }
+
+      setIsDirty(true);
+      setStatusMessage('');
+      setSrAnnouncement(`Moved block ${direction}`);
+    },
+    [focusBlockAtOffset, syncLocalMoveBlock, syncPresenceSelection]
+  );
+
+  const handleChangeBlockType = useCallback(
+    (blockId, nextType) => {
+      const prevBlocks = rootBlocksRef.current;
+      const nextBlocks = changeBlockTypeInTree(prevBlocks, blockId, nextType);
+      if (nextBlocks === prevBlocks) return;
+
+      syncLocalChangeBlockType(blockId, nextType);
+      rootBlocksRef.current = nextBlocks;
+      setRootBlocks(nextBlocks);
+
+      const prevSel = activeSelectionRef.current;
+      const nextSel = reconcileSelectionAfterAstChange(prevSel, nextBlocks, prevBlocks);
+      activeSelectionRef.current = nextSel;
+      setActiveSelection(nextSel);
+      if (
+        prevSel &&
+        nextSel &&
+        (nextSel.nodeType !== prevSel.nodeType ||
+          nextSel.start !== prevSel.start ||
+          nextSel.end !== prevSel.end)
+      ) {
+        syncPresenceSelection(nextSel);
+      }
+
+      setIsDirty(true);
+      setStatusMessage('');
+      setSrAnnouncement(`Converted block to ${nextType}`);
+    },
+    [syncLocalChangeBlockType, syncPresenceSelection]
   );
 
   function handleAppendRootBlock(type) {
@@ -1250,18 +1318,20 @@ export default function EditorPage() {
                       </>
                     ) : (
                       <span>
-                        Click any block to inspect AST path &amp; cursor bounds &middot; Arrows &amp; Ctrl/Cmd+Home/End traverse nodes
+                        Click any block to inspect AST path &amp; cursor bounds &middot; Arrows &amp; Ctrl/Cmd+Home/End traverse &middot; Alt+Up/Down reorder
                       </span>
                     )}
                   </div>
 
                   <div className="space-y-2">
-                    {rootBlocks.map((node) => (
+                    {rootBlocks.map((node, index) => (
                       <BlockRenderer
                         key={node.blockId}
                         node={node}
                         depth={0}
                         parentType={null}
+                        canMoveUp={index > 0}
+                        canMoveDown={index < rootBlocks.length - 1}
                         locks={locks}
                         currentUserId={currentUserId}
                         activeSelection={activeSelection}
@@ -1271,6 +1341,8 @@ export default function EditorPage() {
                         onUpdate={handleUpdateBlock}
                         onAddAfter={handleAddBlockAfter}
                         onAddChild={handleAddChildBlock}
+                        onMoveBlock={handleMoveBlock}
+                        onChangeBlockType={handleChangeBlockType}
                         onDelete={handleDeleteBlock}
                         onFocusBlock={requestBlockLock}
                         onBlurBlock={handleBlurBlock}

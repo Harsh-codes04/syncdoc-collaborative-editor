@@ -8,9 +8,11 @@ import {
   applyBlockPatchToYDoc,
   applyTextDiff,
   applyTitleEditToYDoc,
+  changeBlockTypeInYDoc,
   deleteBlockFromYDoc,
   extractAstFromYDoc,
   insertBlockAfterInYDoc,
+  moveBlockInYDoc,
   populateYDocFromAst,
 } from '../src/types/yjsAstBridge.js';
 import {
@@ -116,4 +118,65 @@ test('collaborator display-name helpers preserve spaces during typing, strip XSS
   assert.equal(finalizeDisplayName('  Grace Hopper  ', 'Engineer-1234'), 'Grace Hopper');
   assert.equal(finalizeDisplayName('   ', 'Engineer-1234'), 'Engineer-1234');
   assert.equal(finalizeDisplayName('<script>x()</script>', '   '), 'Engineer');
+});
+
+test('moveBlockInYDoc and changeBlockTypeInYDoc sync reordering and invariant-safe conversions across peers', () => {
+  const docA = new Y.Doc();
+  const docB = new Y.Doc();
+
+  const h1 = createBlockNode(BLOCK_TYPES.HEADING, null, 0);
+  h1.content = 'Overview';
+  const callout = createBlockNode(BLOCK_TYPES.CALLOUT, null, 1);
+  callout.content = 'Invariant';
+  const nestedA = createBlockNode(BLOCK_TYPES.PARAGRAPH, callout.blockId, 0);
+  nestedA.content = 'First child';
+  const nestedB = createBlockNode(BLOCK_TYPES.PARAGRAPH, callout.blockId, 1);
+  nestedB.content = 'Second child <script>alert(1)</script>';
+  callout.children = [nestedA, nestedB];
+  const list = createBlockNode(BLOCK_TYPES.LIST, null, 2);
+  const item = createBlockNode(BLOCK_TYPES.LIST_ITEM, list.blockId, 0);
+  item.content = 'Bullet';
+  list.children = [item];
+
+  populateYDocFromAst(docA, 'Reorder Spec', [h1, callout, list], 'init');
+  Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA), 'remote');
+
+  // Boundary no-ops and missing IDs return false.
+  assert.equal(moveBlockInYDoc(docA, h1.blockId, 'up'), false);
+  assert.equal(moveBlockInYDoc(docA, list.blockId, 'down'), false);
+  assert.equal(moveBlockInYDoc(docA, 'missing-id', 'up'), false);
+  assert.equal(moveBlockInYDoc(docA, h1.blockId, 'left'), false);
+
+  // Move callout up and reorder nestedB before nestedA.
+  assert.equal(moveBlockInYDoc(docA, callout.blockId, 'up'), true);
+  assert.equal(moveBlockInYDoc(docA, nestedB.blockId, 'up'), true);
+
+  // Invariant guards reject list/list-item conversions and non-empty container -> code.
+  assert.equal(changeBlockTypeInYDoc(docA, list.blockId, BLOCK_TYPES.PARAGRAPH), false);
+  assert.equal(changeBlockTypeInYDoc(docA, item.blockId, BLOCK_TYPES.PARAGRAPH), false);
+  assert.equal(changeBlockTypeInYDoc(docA, callout.blockId, BLOCK_TYPES.CODE), false);
+  assert.equal(changeBlockTypeInYDoc(docA, 'missing-id', BLOCK_TYPES.QUOTE), false);
+
+  // Valid conversions update type, normalize defaults, and sanitize code transitions.
+  assert.equal(changeBlockTypeInYDoc(docA, callout.blockId, BLOCK_TYPES.QUOTE), true);
+  assert.equal(changeBlockTypeInYDoc(docA, nestedB.blockId, BLOCK_TYPES.CODE), true);
+  assert.equal(changeBlockTypeInYDoc(docA, nestedA.blockId, BLOCK_TYPES.HEADING), true);
+
+  Y.applyUpdate(docB, Y.encodeStateAsUpdate(docA), 'remote');
+  const astA = extractAstFromYDoc(docA);
+  const astB = extractAstFromYDoc(docB);
+  assert.deepEqual(astA, astB);
+
+  assert.equal(astB.rootBlocks[0].blockId, callout.blockId);
+  assert.equal(astB.rootBlocks[0].type, BLOCK_TYPES.QUOTE);
+  assert.equal(astB.rootBlocks[0].children[0].blockId, nestedB.blockId);
+  assert.equal(astB.rootBlocks[0].children[0].type, BLOCK_TYPES.CODE);
+  assert.equal(astB.rootBlocks[0].children[0].attributes.language, 'javascript');
+  assert.equal(astB.rootBlocks[0].children[0].content.includes('<script>'), false);
+  assert.equal(astB.rootBlocks[0].children[1].blockId, nestedA.blockId);
+  assert.equal(astB.rootBlocks[0].children[1].type, BLOCK_TYPES.HEADING);
+  assert.equal(astB.rootBlocks[0].children[1].attributes.level, 2);
+
+  docA.destroy();
+  docB.destroy();
 });
