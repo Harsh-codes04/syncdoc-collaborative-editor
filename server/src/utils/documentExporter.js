@@ -16,6 +16,21 @@ export function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>"']/g, (char) => HTML_ESCAPE_MAP[char]);
 }
 
+function normalizeSingleLineText(value) {
+  return sanitizePlainText(value).replace(/\s+/g, ' ').trim();
+}
+
+function formatHtmlMultilineText(value) {
+  return escapeHtml(sanitizePlainText(value).trim())
+    .replace(/\r\n?/g, '\n')
+    .replace(/\n/g, '<br />\n');
+}
+
+function sanitizeCodeLanguage(rawLanguage, fallback = 'text') {
+  const trimmed = typeof rawLanguage === 'string' ? rawLanguage.trim() : '';
+  return /^[a-z0-9_-]{1,32}$/i.test(trimmed) ? trimmed.toLowerCase() : fallback;
+}
+
 export function sanitizeExportFilename(title, extension) {
   const cleanTitle = sanitizePlainText(title)
     .trim()
@@ -61,7 +76,7 @@ export function astNodesToHtml(blocks = [], depth = 0, tocEntries = null, usedAn
 
     if (node.type === 'heading') {
       const level = [1, 2, 3].includes(node.attributes?.level) ? node.attributes.level : 1;
-      const cleanText = sanitizePlainText(node.content).trim();
+      const cleanText = normalizeSingleLineText(node.content);
       const text = escapeHtml(cleanText);
       const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       if (Array.isArray(tocEntries) && usedAnchors) {
@@ -84,10 +99,7 @@ export function astNodesToHtml(blocks = [], depth = 0, tocEntries = null, usedAn
     }
 
     if (node.type === 'code') {
-      const rawLang = typeof node.attributes?.language === 'string'
-        ? node.attributes.language.trim()
-        : 'text';
-      const safeLang = /^[a-z0-9_-]{1,32}$/i.test(rawLang) ? rawLang.toLowerCase() : 'text';
+      const safeLang = sanitizeCodeLanguage(node.attributes?.language, 'text');
       const safeCode = escapeHtml(sanitizeCodeText(node.content));
       parts.push(
         `<figure class="code-block"><figcaption>${escapeHtml(safeLang)}</figcaption><pre><code class="language-${safeLang}">${safeCode}</code></pre></figure>`
@@ -96,7 +108,7 @@ export function astNodesToHtml(blocks = [], depth = 0, tocEntries = null, usedAn
     }
 
     if (node.type === 'callout') {
-      const text = escapeHtml(sanitizePlainText(node.content).trim());
+      const text = formatHtmlMultilineText(node.content);
       const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       const lead = text || !nested ? `<p class="callout-lead">${text}</p>` : '';
       parts.push(`<aside class="callout" role="note">${lead}${nested}</aside>`);
@@ -104,7 +116,7 @@ export function astNodesToHtml(blocks = [], depth = 0, tocEntries = null, usedAn
     }
 
     if (node.type === 'quote') {
-      const text = escapeHtml(sanitizePlainText(node.content).trim());
+      const text = formatHtmlMultilineText(node.content);
       const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       const lead = text || !nested ? `<p>${text}</p>` : '';
       parts.push(`<blockquote>${lead}${nested}</blockquote>`);
@@ -118,15 +130,17 @@ export function astNodesToHtml(blocks = [], depth = 0, tocEntries = null, usedAn
     }
 
     if (node.type === 'list-item') {
-      const text = escapeHtml(sanitizePlainText(node.content).trim());
+      const text = formatHtmlMultilineText(node.content);
       const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
       parts.push(`<li><span>${text}</span>${nested}</li>`);
       continue;
     }
 
-    const text = escapeHtml(sanitizePlainText(node.content).trim());
+    const text = formatHtmlMultilineText(node.content);
     const nested = renderHtmlChildren(node.children, depth, tocEntries, usedAnchors);
-    parts.push(`<p>${text}</p>`);
+    if (text || !nested) {
+      parts.push(`<p>${text}</p>`);
+    }
     if (nested) {
       parts.push(`<div class="nested-children">${nested}</div>`);
     }
@@ -153,9 +167,9 @@ function renderHtmlToc(tocEntries = []) {
 
 export function astToHtmlDocument(document = {}) {
   const title = escapeHtml(
-    sanitizePlainText(document.title).trim() || 'Untitled Technical Spec'
+    normalizeSingleLineText(document.title) || 'Untitled Technical Spec'
   );
-  const owner = escapeHtml(sanitizePlainText(document.owner).trim() || 'Anonymous');
+  const owner = escapeHtml(normalizeSingleLineText(document.owner) || 'Anonymous');
   const version = Number.isInteger(document.version) && document.version > 0 ? document.version : 1;
   const visibility = document.visibility === 'private' ? 'private' : 'workspace';
   const rootBlocks = Array.isArray(document.rootBlocks) ? document.rootBlocks : [];
@@ -318,7 +332,7 @@ ${bodyHtml || '<p>(Empty document)</p>'}
 
 function normalizePdfText(value) {
   return String(value ?? '')
-    .replace(/\r\n/g, '\n')
+    .replace(/\r\n?/g, '\n')
     .replace(/[\u2018\u2019]/g, "'")
     .replace(/[\u201C\u201D]/g, '"')
     .replace(/[\u2013\u2014]/g, '-')
@@ -327,11 +341,17 @@ function normalizePdfText(value) {
     .replace(/[^\x20-\x7E\n]/g, '?');
 }
 
+function toSingleLinePdfText(value) {
+  return normalizePdfText(value).replace(/\s+/g, ' ').trim();
+}
+
 function escapePdfString(text) {
-  return text
+  return String(text ?? '')
     .replace(/\\/g, '\\\\')
     .replace(/\(/g, '\\(')
-    .replace(/\)/g, '\\)');
+    .replace(/\)/g, '\\)')
+    .replace(/\r/g, '\\r')
+    .replace(/\n/g, '\\n');
 }
 
 function wrapTextLines(text, maxChars) {
@@ -407,7 +427,7 @@ function appendPdfPageFooters(pages, docTitle) {
   const PAGE_WIDTH = 612;
   const MARGIN_X = 54;
   const totalPages = pages.length;
-  const normalizedTitle = normalizePdfText(docTitle).trim() || 'Untitled Technical Spec';
+  const normalizedTitle = toSingleLinePdfText(docTitle) || 'Untitled Technical Spec';
   const footerTitle =
     normalizedTitle.length > 56 ? `${normalizedTitle.slice(0, 53)}...` : normalizedTitle;
 
@@ -461,8 +481,10 @@ function buildPdfLayoutOps(document = {}) {
     y -= 12;
   }
 
-  const cleanTitle = sanitizePlainText(document.title).trim() || 'Untitled Technical Spec';
-  const cleanOwner = sanitizePlainText(document.owner).trim() || 'Anonymous';
+  const cleanTitle = normalizeSingleLineText(document.title) || 'Untitled Technical Spec';
+  const cleanOwner = toSingleLinePdfText(
+    normalizeSingleLineText(document.owner) || 'Anonymous'
+  );
   const version = Number.isInteger(document.version) && document.version > 0 ? document.version : 1;
   const visibility = document.visibility === 'private' ? 'private' : 'workspace';
 
@@ -499,7 +521,7 @@ function buildPdfLayoutOps(document = {}) {
         if (cleanHeading) {
           headings.push({
             level,
-            title: normalizePdfText(cleanHeading),
+            title: toSingleLinePdfText(cleanHeading),
             pageIndex: pages.length - 1,
             leftX: Math.round(leftX),
             yTop: Math.min(PAGE_HEIGHT - 24, Math.round(y + size + 4)),
@@ -516,9 +538,7 @@ function buildPdfLayoutOps(document = {}) {
       }
 
       if (node.type === 'code') {
-        const lang = typeof node.attributes?.language === 'string'
-          ? node.attributes.language.trim() || 'code'
-          : 'code';
+        const lang = sanitizeCodeLanguage(node.attributes?.language, 'text');
         const codeLines = wrapCodeLines(
           sanitizeCodeText(node.content),
           Math.floor((availWidth - 16) / 5.7)
@@ -776,11 +796,11 @@ export function astToPdfBuffer(document = {}) {
   const infoId = firstPageId + pageCount * 2;
   const hasOutlines = headings.length > 0;
   const outlinesRootId = infoId + 1;
-  const safeTitle = normalizePdfText(
-    sanitizePlainText(document.title).trim() || 'Untitled Technical Spec'
+  const safeTitle = toSingleLinePdfText(
+    normalizeSingleLineText(document.title) || 'Untitled Technical Spec'
   );
-  const safeAuthor = normalizePdfText(
-    sanitizePlainText(document.owner).trim() || 'Anonymous'
+  const safeAuthor = toSingleLinePdfText(
+    normalizeSingleLineText(document.owner) || 'Anonymous'
   );
 
   objects.set(
@@ -855,7 +875,7 @@ export function exportDocumentAst(document, format = 'html') {
   }
 
   if (normalizedFormat === 'markdown') {
-    const cleanTitle = sanitizePlainText(safeDoc.title).trim() || 'Untitled Technical Spec';
+    const cleanTitle = normalizeSingleLineText(safeDoc.title) || 'Untitled Technical Spec';
     const mdBody = astToMarkdown(safeDoc.rootBlocks);
     const fullMarkdown = mdBody ? `# ${cleanTitle}\n\n${mdBody}\n` : `# ${cleanTitle}\n`;
     return {

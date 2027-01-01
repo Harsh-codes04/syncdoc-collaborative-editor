@@ -575,3 +575,132 @@ test('astToPdfBuffer builds hierarchical /Outlines bookmarks with valid xref off
   assert.equal(streams[1].includes('Wrapped Heading'), true);
   assert.equal(streams[1].includes('Boundary'), true);
 });
+
+test('HTML export preserves multi-line prose with <br /> and omits empty paragraph leads with children', () => {
+  const parentId = uuidv4();
+  const html = astNodesToHtml([
+    {
+      blockId: parentId,
+      type: 'paragraph',
+      content: '   ',
+      attributes: {},
+      parentId: null,
+      order: 0,
+      children: [
+        {
+          blockId: uuidv4(),
+          type: 'paragraph',
+          content: 'Line 1\r\nLine 2\r<script>alert(1)</script>Line 3 & more',
+          attributes: {},
+          parentId,
+          order: 0,
+          children: [],
+        },
+      ],
+    },
+    {
+      blockId: uuidv4(),
+      type: 'callout',
+      content: 'Rule A\nRule B',
+      attributes: {},
+      parentId: null,
+      order: 1,
+      children: [],
+    },
+    {
+      blockId: uuidv4(),
+      type: 'quote',
+      content: 'Quote 1\nQuote 2',
+      attributes: {},
+      parentId: null,
+      order: 2,
+      children: [],
+    },
+    {
+      blockId: uuidv4(),
+      type: 'list',
+      content: '',
+      attributes: {},
+      parentId: null,
+      order: 3,
+      children: [
+        {
+          blockId: uuidv4(),
+          type: 'list-item',
+          content: 'Item A\nItem B',
+          attributes: {},
+          parentId: null,
+          order: 0,
+          children: [],
+        },
+      ],
+    },
+  ]);
+
+  assert.equal(html.includes('<p></p>'), false);
+  assert.match(html, /<div class="nested-children"><p>Line 1<br \/>\nLine 2<br \/>\nLine 3 &amp; more<\/p><\/div>/);
+  assert.match(html, /<p class="callout-lead">Rule A<br \/>\nRule B<\/p>/);
+  assert.match(html, /<blockquote><p>Quote 1<br \/>\nQuote 2<\/p><\/blockquote>/);
+  assert.match(html, /<li><span>Item A<br \/>\nItem B<\/span><\/li>/);
+  assert.equal(html.includes('<script>'), false);
+});
+
+test('HTML, PDF, and Markdown exports normalize multi-line metadata, bookmarks, and PDF code languages', () => {
+  const doc = {
+    title: 'Line 1\r\nLine 2\rTitle',
+    owner: 'Ada\nLovelace',
+    version: 4,
+    visibility: 'workspace',
+    rootBlocks: [
+      {
+        blockId: uuidv4(),
+        type: 'heading',
+        content: 'Heading\r\nOne',
+        attributes: { level: 1 },
+        parentId: null,
+        order: 0,
+        children: [],
+      },
+      {
+        blockId: uuidv4(),
+        type: 'heading',
+        content: 'Heading\rTwo',
+        attributes: { level: 2 },
+        parentId: null,
+        order: 1,
+        children: [],
+      },
+      {
+        blockId: uuidv4(),
+        type: 'code',
+        content: 'const x = 1;',
+        attributes: { language: 'js\nBT /F1 20 Tf' },
+        parentId: null,
+        order: 2,
+        children: [],
+      },
+    ],
+  };
+
+  const html = astToHtmlDocument(doc);
+  assert.match(html, /<title>Line 1 Line 2 Title<\/title>/);
+  assert.match(html, /<h1 class="doc-title">Line 1 Line 2 Title<\/h1>/);
+  assert.match(html, /Owner: Ada Lovelace/);
+  assert.match(html, /<a href="#sec-heading-one">Heading One<\/a>/);
+  assert.match(html, /<a href="#sec-heading-two">Heading Two<\/a>/);
+
+  const md = exportDocumentAst(doc, 'markdown').buffer.toString('utf-8');
+  assert.match(md, /^# Line 1 Line 2 Title\n/);
+
+  const pdfText = astToPdfBuffer(doc).toString('latin1');
+  assert.match(pdfText, /\/Title \(Line 1 Line 2 Title\)/);
+  assert.match(pdfText, /\/Author \(Ada Lovelace\)/);
+  assert.match(pdfText, /\/Title \(Heading One\)/);
+  assert.match(pdfText, /\/Title \(Heading Two\)/);
+  assert.match(pdfText, /\(Owner: Ada Lovelace \| Version 4 \| Visibility: workspace\) Tj/);
+  assert.match(pdfText, /\(Line 1 Line 2 Title\) Tj/);
+  assert.match(pdfText, /\(\[TEXT\]\) Tj/);
+  assert.equal(pdfText.includes('BT /F1 20 Tf'), false);
+  assert.equal(pdfText.includes('Heading\r'), false);
+  assert.equal(pdfText.includes('Line 1\nLine 2'), false);
+});
