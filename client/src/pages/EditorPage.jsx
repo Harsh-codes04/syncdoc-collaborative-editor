@@ -19,6 +19,7 @@ import {
 import BlockRenderer from '../components/BlockRenderer.jsx';
 import {
   EXPORT_FORMAT_META,
+  EXPORT_PAGE_SIZES,
   clearStoredAccessKey,
   exportDocumentFile,
   fetchDocumentById,
@@ -140,6 +141,9 @@ export default function EditorPage() {
   const [activeSelection, setActiveSelection] = useState(null);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [exportingFormat, setExportingFormat] = useState('');
+  const [exportPageSize, setExportPageSize] = useState('letter');
+  const [exportIncludeToc, setExportIncludeToc] = useState(true);
+  const [exportIncludeStats, setExportIncludeStats] = useState(false);
   const [srAnnouncement, setSrAnnouncement] = useState('');
 
   const exportTriggerId = useId();
@@ -693,8 +697,7 @@ export default function EditorPage() {
       return;
     }
 
-    if (event.key === 'Tab') {
-      setExportMenuOpen(false);
+    if (currentIdx === -1) {
       return;
     }
 
@@ -718,9 +721,14 @@ export default function EditorPage() {
     try {
       setExportingFormat(format);
       setError('');
-      const result = await exportDocumentFile(id, format);
+      const result = await exportDocumentFile(id, format, {
+        pageSize: exportPageSize,
+        includeToc: exportIncludeToc,
+        includeStats: exportIncludeStats,
+      });
       triggerBlobDownload(result.blob, result.filename);
       setStatusMessage(`Exported ${result.filename}`);
+      setSrAnnouncement(`Exported ${result.filename}`);
     } catch (err) {
       if (err.requiresKey || err.status === 403) {
         lockAndScrubDocumentState(err.message || 'Access key required');
@@ -1051,28 +1059,72 @@ export default function EditorPage() {
               {exportMenuOpen && (
                 <div
                   id={exportMenuId}
-                  role="menu"
+                  role="dialog"
                   aria-labelledby={exportTriggerId}
                   onKeyDown={handleExportMenuKeyDown}
-                  className="doc-dialog absolute right-0 z-30 mt-1.5 w-56 rounded-[3px] border border-rule-strong bg-sheet p-1"
+                  className="doc-dialog absolute right-0 z-30 mt-1.5 w-60 rounded-[3px] border border-rule-strong bg-sheet p-1"
                 >
-                  {Object.entries(EXPORT_FORMAT_META).map(([format, meta], idx) => (
-                    <button
-                      key={format}
-                      ref={(el) => {
-                        exportItemRefs.current[idx] = el;
-                      }}
-                      type="button"
-                      role="menuitem"
-                      onClick={() => handleExportFormat(format)}
-                      className="flex w-full items-center justify-between gap-2 rounded-[2px] px-2.5 py-2 text-left text-[0.8125rem] font-medium text-ink hover:bg-pine-wash hover:text-pine focus-visible:bg-pine-wash focus-visible:text-pine transition-colors"
-                    >
-                      <span>{meta.label.replace(/\s*\(\.[^)]+\)$/, '')}</span>
-                      <span className="font-technical text-[0.6875rem] text-ink-muted">
-                        .{meta.extension}
-                      </span>
-                    </button>
-                  ))}
+                  <div role="menu" aria-label="Export format">
+                    {Object.entries(EXPORT_FORMAT_META).map(([format, meta], idx) => (
+                      <button
+                        key={format}
+                        ref={(el) => {
+                          exportItemRefs.current[idx] = el;
+                        }}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleExportFormat(format)}
+                        className="flex w-full items-center justify-between gap-2 rounded-[2px] px-2.5 py-2 text-left text-[0.8125rem] font-medium text-ink hover:bg-pine-wash hover:text-pine focus-visible:bg-pine-wash focus-visible:text-pine transition-colors"
+                      >
+                        <span>{meta.label.replace(/\s*\(\.[^)]+\)$/, '')}</span>
+                        <span className="font-technical text-[0.6875rem] text-ink-muted">
+                          .{meta.extension}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                  <div className="mt-1 border-t border-rule px-2.5 py-2 space-y-2">
+                    <fieldset className="space-y-1">
+                      <legend className="font-technical text-[0.6875rem] uppercase tracking-[0.06em] text-ink-muted">
+                        PDF Page Size
+                      </legend>
+                      <div className="grid grid-cols-2 gap-1">
+                        {EXPORT_PAGE_SIZES.map((size) => (
+                          <button
+                            key={size.id}
+                            type="button"
+                            aria-pressed={exportPageSize === size.id}
+                            onClick={() => setExportPageSize(size.id)}
+                            className={`font-technical rounded-[2px] border px-2 py-1 text-[0.6875rem] font-medium transition-colors ${
+                              exportPageSize === size.id
+                                ? 'border-pine bg-pine-wash text-pine'
+                                : 'border-rule bg-sheet text-ink-soft hover:border-rule-strong hover:text-ink'
+                            }`}
+                          >
+                            {size.label}
+                          </button>
+                        ))}
+                      </div>
+                    </fieldset>
+                    <label className="flex cursor-pointer items-center gap-2 text-[0.75rem] text-ink-soft hover:text-ink">
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeToc}
+                        onChange={(e) => setExportIncludeToc(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-pine"
+                      />
+                      <span>Table of contents / bookmarks</span>
+                    </label>
+                    <label className="flex cursor-pointer items-center gap-2 text-[0.75rem] text-ink-soft hover:text-ink">
+                      <input
+                        type="checkbox"
+                        checked={exportIncludeStats}
+                        onChange={(e) => setExportIncludeStats(e.target.checked)}
+                        className="h-3.5 w-3.5 accent-pine"
+                      />
+                      <span>Include reading stats</span>
+                    </label>
+                  </div>
                 </div>
               )}
             </div>

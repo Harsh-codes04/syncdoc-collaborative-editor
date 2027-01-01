@@ -7,6 +7,13 @@ export const EXPORT_FORMAT_META = {
   markdown: { label: 'Markdown (.md)', extension: 'md' },
 };
 
+export const EXPORT_PAGE_SIZES = [
+  { id: 'letter', label: 'Letter' },
+  { id: 'a4', label: 'A4' },
+];
+
+const VALID_EXPORT_PAGE_SIZE_IDS = new Set(EXPORT_PAGE_SIZES.map((item) => item.id));
+
 function readKeyStore() {
   if (typeof sessionStorage === 'undefined') return {};
   try {
@@ -169,16 +176,36 @@ export function parseDownloadFilename(contentDisposition, fallbackFilename = 'sy
   return sanitized || fallbackFilename;
 }
 
-export async function exportDocumentFile(id, format = 'html') {
+export async function exportDocumentFile(id, format = 'html', options = {}) {
   const normalizedFormat = String(format || 'html').trim().toLowerCase();
   const meta = EXPORT_FORMAT_META[normalizedFormat];
   if (!meta) {
     throw new Error(`Unsupported export format: ${format}`);
   }
 
+  const queryParams = new URLSearchParams({ format: normalizedFormat });
+  if (options && typeof options === 'object') {
+    if (options.pageSize !== undefined) {
+      const normalizedSize = String(options.pageSize).trim().toLowerCase();
+      if (!VALID_EXPORT_PAGE_SIZE_IDS.has(normalizedSize)) {
+        throw new Error(`Unsupported PDF page size: ${options.pageSize}`);
+      }
+      queryParams.set('pageSize', normalizedSize);
+    }
+    if (typeof options.includeToc === 'boolean') {
+      queryParams.set('includeToc', String(options.includeToc));
+    }
+    if (typeof options.includeMetadata === 'boolean') {
+      queryParams.set('includeMetadata', String(options.includeMetadata));
+    }
+    if (typeof options.includeStats === 'boolean') {
+      queryParams.set('includeStats', String(options.includeStats));
+    }
+  }
+
   const key = getStoredAccessKey(id);
   const response = await fetch(
-    `${API_BASE}/api/documents/${encodeURIComponent(id)}/export?format=${encodeURIComponent(normalizedFormat)}`,
+    `${API_BASE}/api/documents/${encodeURIComponent(id)}/export?${queryParams.toString()}`,
     {
       method: 'GET',
       headers: key ? { 'x-doc-access-key': key } : {},

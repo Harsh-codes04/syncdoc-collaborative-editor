@@ -1,8 +1,8 @@
 import mongoose from 'mongoose';
 import { v4 as uuidv4 } from 'uuid';
 import Document from '../models/Document.js';
-import { countBlocks } from '../utils/astValidator.js';
-import { exportDocumentAst } from '../utils/documentExporter.js';
+import { AstValidationError, countBlocks } from '../utils/astValidator.js';
+import { exportDocumentAst, normalizeExportOptions } from '../utils/documentExporter.js';
 import {
   hashAccessKey,
   redactSensitiveFields,
@@ -281,6 +281,36 @@ export async function deleteDocument(req, res) {
   res.json({ message: 'Document deleted', _id: result.document._id });
 }
 
+function parseQueryBoolean(raw, fieldName) {
+  if (raw === undefined) return undefined;
+  const normalized = String(raw).trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1') return true;
+  if (normalized === 'false' || normalized === '0') return false;
+  throw new AstValidationError(
+    `Invalid boolean value "${raw}" for export option "${fieldName}". Expected true or false.`
+  );
+}
+
+export function parseExportOptionsFromQuery(query = {}) {
+  const rawOptions = {};
+  if (query.pageSize !== undefined) {
+    rawOptions.pageSize = query.pageSize;
+  }
+  const includeToc = parseQueryBoolean(query.includeToc, 'includeToc');
+  if (includeToc !== undefined) {
+    rawOptions.includeToc = includeToc;
+  }
+  const includeMetadata = parseQueryBoolean(query.includeMetadata, 'includeMetadata');
+  if (includeMetadata !== undefined) {
+    rawOptions.includeMetadata = includeMetadata;
+  }
+  const includeStats = parseQueryBoolean(query.includeStats, 'includeStats');
+  if (includeStats !== undefined) {
+    rawOptions.includeStats = includeStats;
+  }
+  return normalizeExportOptions(rawOptions);
+}
+
 export async function exportDocument(req, res) {
   const result = await authorizeDocumentAccess(
     req.params.id,
@@ -297,7 +327,12 @@ export async function exportDocument(req, res) {
   }
 
   const format = typeof req.query?.format === 'string' ? req.query.format : 'html';
-  const exported = exportDocumentAst(redactSensitiveFields(result.document.toJSON()), format);
+  const exportOptions = parseExportOptionsFromQuery(req.query);
+  const exported = exportDocumentAst(
+    redactSensitiveFields(result.document.toJSON()),
+    format,
+    exportOptions
+  );
 
   res.setHeader('Content-Type', exported.contentType);
   res.setHeader('Content-Disposition', `attachment; filename="${exported.filename}"`);

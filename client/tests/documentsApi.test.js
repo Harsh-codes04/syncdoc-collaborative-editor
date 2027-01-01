@@ -148,3 +148,45 @@ test('fetchDocuments surfaces clear diagnostics for missing Vercel VITE_API_URL 
     globalThis.window = originalWindow;
   }
 });
+
+test('exportDocumentFile serializes optional export query parameters and rejects invalid pageSize', async () => {
+  const originalFetch = globalThis.fetch;
+  const capturedUrls = [];
+  globalThis.fetch = async (url) => {
+    capturedUrls.push(url);
+    return {
+      ok: true,
+      status: 200,
+      headers: {
+        get(name) {
+          const lower = name.toLowerCase();
+          if (lower === 'content-type') return 'application/pdf';
+          if (lower === 'content-disposition') return 'attachment; filename="a4-spec.pdf"';
+          return null;
+        },
+      },
+      blob: async () => new Blob([new Uint8Array([37, 80, 68, 70])], { type: 'application/pdf' }),
+    };
+  };
+
+  try {
+    await exportDocumentFile('doc-999', 'pdf', {
+      pageSize: 'A4',
+      includeToc: false,
+      includeMetadata: false,
+      includeStats: true,
+    });
+    assert.equal(
+      capturedUrls[0],
+      '/api/documents/doc-999/export?format=pdf&pageSize=a4&includeToc=false&includeMetadata=false&includeStats=true'
+    );
+
+    await assert.rejects(
+      () => exportDocumentFile('doc-999', 'pdf', { pageSize: 'legal' }),
+      /Unsupported PDF page size/
+    );
+    assert.equal(capturedUrls.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});

@@ -4,6 +4,121 @@ import { sanitizeCodeText, sanitizePlainText } from './sanitizer.js';
 
 export const SUPPORTED_EXPORT_FORMATS = new Set(['html', 'pdf', 'markdown']);
 
+export const SUPPORTED_PDF_PAGE_SIZES = {
+  letter: { width: 612, height: 792 },
+  a4: { width: 595, height: 842 },
+};
+
+const DEFAULT_EXPORT_OPTIONS = {
+  pageSize: 'letter',
+  includeToc: true,
+  includeMetadata: true,
+  includeStats: false,
+};
+
+export function normalizeExportOptions(options = {}) {
+  if (!options || typeof options !== 'object') {
+    return { ...DEFAULT_EXPORT_OPTIONS };
+  }
+
+  const rawPageSize =
+    options.pageSize !== undefined
+      ? String(options.pageSize).trim().toLowerCase()
+      : DEFAULT_EXPORT_OPTIONS.pageSize;
+  if (!Object.hasOwn(SUPPORTED_PDF_PAGE_SIZES, rawPageSize)) {
+    throw new AstValidationError(
+      `Unsupported PDF pageSize "${options.pageSize}". Expected one of: letter, a4`
+    );
+  }
+
+  return {
+    pageSize: rawPageSize,
+    includeToc:
+      options.includeToc === undefined
+        ? DEFAULT_EXPORT_OPTIONS.includeToc
+        : Boolean(options.includeToc),
+    includeMetadata:
+      options.includeMetadata === undefined
+        ? DEFAULT_EXPORT_OPTIONS.includeMetadata
+        : Boolean(options.includeMetadata),
+    includeStats:
+      options.includeStats === undefined
+        ? DEFAULT_EXPORT_OPTIONS.includeStats
+        : Boolean(options.includeStats),
+  };
+}
+
+function countWords(text) {
+  const cleaned = String(text ?? '').trim();
+  if (!cleaned) return 0;
+  return cleaned.split(/\s+/).filter(Boolean).length;
+}
+
+/**
+ * Computes structural, word, character, and reading-time statistics across a nested AST.
+ */
+export function computeDocumentStats(rootBlocks = []) {
+  const byType = {};
+  let blockCount = 0;
+  let wordCount = 0;
+  let characterCount = 0;
+  const visited = new WeakSet();
+
+  function walk(nodes) {
+    if (!Array.isArray(nodes) || visited.has(nodes)) return;
+    visited.add(nodes);
+    try {
+      for (const node of nodes) {
+        if (!node || typeof node !== 'object' || visited.has(node)) continue;
+        visited.add(node);
+        try {
+          blockCount += 1;
+          const typeKey = typeof node.type === 'string' ? node.type : 'paragraph';
+          byType[typeKey] = (byType[typeKey] || 0) + 1;
+
+          const text =
+            typeKey === 'code'
+              ? sanitizeCodeText(node.content)
+              : sanitizePlainText(node.content);
+          wordCount += countWords(text);
+          characterCount += text.length;
+
+          if (Array.isArray(node.children) && node.children.length > 0) {
+            walk(node.children);
+          }
+        } finally {
+          visited.delete(node);
+        }
+      }
+    } finally {
+      visited.delete(nodes);
+    }
+  }
+
+  walk(rootBlocks);
+  const readingTimeMinutes = wordCount > 0 ? Math.max(1, Math.ceil(wordCount / 200)) : 0;
+
+  return {
+    blockCount,
+    wordCount,
+    characterCount,
+    readingTimeMinutes,
+    byType,
+  };
+}
+
+function formatStatsSummary(stats) {
+  const parts = [`${stats.wordCount} ${stats.wordCount === 1 ? 'word' : 'words'}`];
+  if (stats.readingTimeMinutes > 0) {
+    parts.push(`~${stats.readingTimeMinutes} min read`);
+  }
+  const codeCount = stats.byType?.code || 0;
+  if (codeCount > 0) {
+    parts.push(`${codeCount} code ${codeCount === 1 ? 'block' : 'blocks'}`);
+  }
+  return parts;
+}
+
 const HTML_ESCAPE_MAP = {
   '&': '&amp;',
   '<': '&lt;',
@@ -20,10 +135,32 @@ function normalizeSingleLineText(value) {
   return sanitizePlainText(value).replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Renders inline Markdown (`code`, **bold**, *italic*) on already HTML-escaped text.
+ * Code spans are tokenized first so emphasis markers inside backticks remain literal.
+ */
+function renderInlineMarkdownHtml(escapedText) {
+  const codeTokens = [];
+  const withPlaceholders = String(escapedText ?? '').replace(
+    /`([^`\n]+)`/g,
+    (_match, code) => {
+      const token = `\uE000CODE${codeTokens.length}\uE001`;
+      codeTokens.push(`<code>${code}</code>`);
+      return token;
+    }
+  );
+
+  const formatted = withPlaceholders
+    .replace(/\*\*([^\n*][^\n]*?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*\w])\*([^\n*]+?)\*(?=[^*\w]|$)/g, '$1<em>$2</em>');
+
+  return formatted.replace(/\uE000CODE(\d+)\uE001/g, (_match, idx) => codeTokens[Number(idx)] ?? '');
+}
+
 function formatHtmlMultilineText(value) {
-  return escapeHtml(sanitizePlainText(value).trim())
-    .replace(/\r\n?/g, '\n')
-    .replace(/\n/g, '<br />\n');
+  const escaped = escapeHtml(sanitizePlainText(value).trim())
+    .replace(/\r\n?/g, '\n');
+  return renderInlineMarkdownHtml(escaped).replace(/\n/g, '<br />\n');
 }
 
 function sanitizeCodeLanguage(rawLanguage, fallback = 'text') {
@@ -165,7 +302,8 @@ function renderHtmlToc(tocEntries = []) {
     </nav>\n`;
 }
 
-export function astToHtmlDocument(document = {}) {
+export function astToHtmlDocument(document = {}, options = {}) {
+  const normalizedOptions = normalizeExportOptions(options);
   const title = escapeHtml(
     normalizeSingleLineText(document.title) || 'Untitled Technical Spec'
   );
@@ -173,14 +311,21 @@ export function astToHtmlDocument(document = {}) {
   const version = Number.isInteger(document.version) && document.version > 0 ? document.version : 1;
   const visibility = document.visibility === 'private' ? 'private' : 'workspace';
   const rootBlocks = Array.isArray(document.rootBlocks) ? document.rootBlocks : [];
+  const stats = computeDocumentStats(rootBlocks);
   const blockTotal = countBlocks(rootBlocks);
-  const tocEntries = [];
-  const bodyHtml = astNodesToHtml(rootBlocks, 0, tocEntries, new Set());
-  const tocHtml = renderHtmlToc(tocEntries);
+  const tocEntries = normalizedOptions.includeToc ? [] : null;
+  const bodyHtml = astNodesToHtml(rootBlocks, 0, tocEntries, tocEntries ? new Set() : null);
+  const tocHtml = normalizedOptions.includeToc ? renderHtmlToc(tocEntries) : '';
   const robotsMeta =
     visibility === 'private'
       ? '\n  <meta name="robots" content="noindex, nofollow" />'
       : '';
+  const subtitleHtml = normalizedOptions.includeMetadata
+    ? `\n      <p class="doc-subtitle">Owner: ${owner} &middot; Version ${version} &middot; Visibility: ${visibility}</p>`
+    : '';
+  const statsHtml = normalizedOptions.includeStats
+    ? `\n      <p class="doc-stats">${escapeHtml(formatStatsSummary(stats).join(' · '))}</p>`
+    : '';
 
   return `<!DOCTYPE html>
 <html lang="en">
@@ -218,6 +363,19 @@ export function astToHtmlDocument(document = {}) {
       margin: 0;
       font-size: 0.875rem;
       color: #475569;
+    }
+    .doc-stats {
+      margin: 0.35rem 0 0;
+      font-size: 0.8rem;
+      color: #64748b;
+    }
+    p code, li code, aside.callout code, blockquote code {
+      padding: 0.1rem 0.32rem;
+      border-radius: 0.25rem;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-size: 0.875em;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
     }
     h1, h2, h3 { color: #0f172a; margin: 1.5rem 0 0.6rem; line-height: 1.3; }
     h1 { font-size: 1.75rem; }
@@ -318,8 +476,7 @@ export function astToHtmlDocument(document = {}) {
 <body>
   <main>
     <header class="doc-meta">
-      <h1 class="doc-title">${title}</h1>
-      <p class="doc-subtitle">Owner: ${owner} &middot; Version ${version} &middot; Visibility: ${visibility}</p>
+      <h1 class="doc-title">${title}</h1>${subtitleHtml}${statsHtml}
     </header>
 ${tocHtml}    <article class="doc-body">
 ${bodyHtml || '<p>(Empty document)</p>'}
@@ -423,8 +580,8 @@ function wrapCodeLines(text, maxChars) {
   return result.length > 0 ? result : [''];
 }
 
-function appendPdfPageFooters(pages, docTitle) {
-  const PAGE_WIDTH = 612;
+function appendPdfPageFooters(pages, docTitle, pageWidth = 612) {
+  const PAGE_WIDTH = pageWidth;
   const MARGIN_X = 54;
   const totalPages = pages.length;
   const normalizedTitle = toSingleLinePdfText(docTitle) || 'Untitled Technical Spec';
@@ -443,9 +600,11 @@ function appendPdfPageFooters(pages, docTitle) {
   });
 }
 
-function buildPdfLayoutOps(document = {}) {
-  const PAGE_WIDTH = 612;
-  const PAGE_HEIGHT = 792;
+function buildPdfLayoutOps(document = {}, options = {}) {
+  const normalizedOptions = normalizeExportOptions(options);
+  const geometry = SUPPORTED_PDF_PAGE_SIZES[normalizedOptions.pageSize];
+  const PAGE_WIDTH = geometry.width;
+  const PAGE_HEIGHT = geometry.height;
   const MARGIN_X = 54;
   const MARGIN_TOP = 56;
   const MARGIN_BOTTOM = 62;
@@ -487,17 +646,27 @@ function buildPdfLayoutOps(document = {}) {
   );
   const version = Number.isInteger(document.version) && document.version > 0 ? document.version : 1;
   const visibility = document.visibility === 'private' ? 'private' : 'workspace';
+  const titleWrapChars = Math.max(36, Math.floor(CONTENT_WIDTH / 10.9));
 
-  for (const line of wrapTextLines(cleanTitle, 46)) {
+  for (const line of wrapTextLines(cleanTitle, titleWrapChars)) {
     drawTextLine(line, { x: MARGIN_X, font: 'F2', size: 20, leading: 25 });
   }
-  drawTextLine(`Owner: ${cleanOwner} | Version ${version} | Visibility: ${visibility}`, {
-    x: MARGIN_X,
-    font: 'F1',
-    size: 9.5,
-    color: '0.35 0.42 0.51',
-    leading: 16,
-  });
+  const metaSegments = [];
+  if (normalizedOptions.includeMetadata) {
+    metaSegments.push(`Owner: ${cleanOwner}`, `Version ${version}`, `Visibility: ${visibility}`);
+  }
+  if (normalizedOptions.includeStats) {
+    metaSegments.push(...formatStatsSummary(computeDocumentStats(document.rootBlocks || [])));
+  }
+  if (metaSegments.length > 0) {
+    drawTextLine(metaSegments.join(' | '), {
+      x: MARGIN_X,
+      font: 'F1',
+      size: 9.5,
+      color: '0.35 0.42 0.51',
+      leading: 16,
+    });
+  }
   drawRule(MARGIN_X, PAGE_WIDTH - MARGIN_X);
 
   function renderBlocks(blocks = [], depth = 0) {
@@ -518,7 +687,7 @@ function buildPdfLayoutOps(document = {}) {
         // Keep the full heading and at least one following line off the bottom edge of a page.
         ensureSpace(Math.min(lines.length * leading + 22, USABLE_HEIGHT - 16));
         y -= 4;
-        if (cleanHeading) {
+        if (cleanHeading && normalizedOptions.includeToc) {
           headings.push({
             level,
             title: toSingleLinePdfText(cleanHeading),
@@ -685,8 +854,9 @@ function buildPdfLayoutOps(document = {}) {
   }
 
   return {
-    pageStreams: appendPdfPageFooters(pages, cleanTitle),
+    pageStreams: appendPdfPageFooters(pages, cleanTitle, PAGE_WIDTH),
     headings,
+    geometry,
   };
 }
 
@@ -763,8 +933,9 @@ function buildPdfOutlineObjects(headings, outlinesRootId, firstPageId, objects) 
   serializeItems(rootNode);
 }
 
-export function astToPdfBuffer(document = {}) {
-  const { pageStreams, headings } = buildPdfLayoutOps(document);
+export function astToPdfBuffer(document = {}, options = {}) {
+  const normalizedOptions = normalizeExportOptions(options);
+  const { pageStreams, headings, geometry } = buildPdfLayoutOps(document, normalizedOptions);
 
   // PDF object IDs:
   // 1: Catalog, 2: Pages, 3..6: Standard Type1 Fonts,
@@ -785,7 +956,7 @@ export function astToPdfBuffer(document = {}) {
 
     objects.set(
       pageId,
-      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ${contentId} 0 R >>`
+      `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${geometry.width} ${geometry.height}] /Resources << /Font << /F1 3 0 R /F2 4 0 R /F3 5 0 R /F4 6 0 R >> >> /Contents ${contentId} 0 R >>`
     );
     objects.set(
       contentId,
@@ -794,7 +965,7 @@ export function astToPdfBuffer(document = {}) {
   }
 
   const infoId = firstPageId + pageCount * 2;
-  const hasOutlines = headings.length > 0;
+  const hasOutlines = normalizedOptions.includeToc && headings.length > 0;
   const outlinesRootId = infoId + 1;
   const safeTitle = toSingleLinePdfText(
     normalizeSingleLineText(document.title) || 'Untitled Technical Spec'
@@ -849,13 +1020,14 @@ export function astToPdfBuffer(document = {}) {
   return Buffer.from(chunks.join(''), 'latin1');
 }
 
-export function exportDocumentAst(document, format = 'html') {
+export function exportDocumentAst(document, format = 'html', options = {}) {
   const normalizedFormat = String(format || 'html').trim().toLowerCase();
   if (!SUPPORTED_EXPORT_FORMATS.has(normalizedFormat)) {
     throw new AstValidationError(
       `Unsupported export format "${format}". Expected one of: html, pdf, markdown`
     );
   }
+  const normalizedOptions = normalizeExportOptions(options);
 
   const safeDoc = {
     title: document?.title || 'Untitled Technical Spec',
@@ -864,13 +1036,15 @@ export function exportDocumentAst(document, format = 'html') {
     visibility: document?.visibility === 'private' ? 'private' : 'workspace',
     rootBlocks: Array.isArray(document?.rootBlocks) ? document.rootBlocks : [],
   };
+  const stats = computeDocumentStats(safeDoc.rootBlocks);
 
   if (normalizedFormat === 'pdf') {
     return {
       format: 'pdf',
       contentType: 'application/pdf',
       filename: sanitizeExportFilename(safeDoc.title, 'pdf'),
-      buffer: astToPdfBuffer(safeDoc),
+      buffer: astToPdfBuffer(safeDoc, normalizedOptions),
+      stats,
     };
   }
 
@@ -883,6 +1057,7 @@ export function exportDocumentAst(document, format = 'html') {
       contentType: 'text/markdown; charset=utf-8',
       filename: sanitizeExportFilename(safeDoc.title, 'md'),
       buffer: Buffer.from(fullMarkdown, 'utf-8'),
+      stats,
     };
   }
 
@@ -890,6 +1065,7 @@ export function exportDocumentAst(document, format = 'html') {
     format: 'html',
     contentType: 'text/html; charset=utf-8',
     filename: sanitizeExportFilename(safeDoc.title, 'html'),
-    buffer: Buffer.from(astToHtmlDocument(safeDoc), 'utf-8'),
+    buffer: Buffer.from(astToHtmlDocument(safeDoc, normalizedOptions), 'utf-8'),
+    stats,
   };
 }

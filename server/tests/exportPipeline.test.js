@@ -3,13 +3,19 @@ import assert from 'node:assert/strict';
 import { v4 as uuidv4 } from 'uuid';
 import { AstValidationError } from '../src/utils/astValidator.js';
 import {
+  SUPPORTED_PDF_PAGE_SIZES,
   astNodesToHtml,
   astToHtmlDocument,
   astToPdfBuffer,
+  computeDocumentStats,
   exportDocumentAst,
+  normalizeExportOptions,
   sanitizeExportFilename,
 } from '../src/utils/documentExporter.js';
-import { exportDocument } from '../src/controllers/documentController.js';
+import {
+  exportDocument,
+  parseExportOptionsFromQuery,
+} from '../src/controllers/documentController.js';
 
 function createSampleDocument() {
   const calloutId = uuidv4();
@@ -703,4 +709,162 @@ test('HTML, PDF, and Markdown exports normalize multi-line metadata, bookmarks, 
   assert.equal(pdfText.includes('BT /F1 20 Tf'), false);
   assert.equal(pdfText.includes('Heading\r'), false);
   assert.equal(pdfText.includes('Line 1\nLine 2'), false);
+});
+
+test('computeDocumentStats and normalizeExportOptions validate options and handle cyclic ASTs safely', () => {
+  const doc = createSampleDocument();
+  const stats = computeDocumentStats(doc.rootBlocks);
+
+  assert.equal(stats.blockCount, 9);
+  assert.equal(stats.byType.heading, 1);
+  assert.equal(stats.byType.callout, 1);
+  assert.equal(stats.byType.code, 1);
+  assert.equal(stats.byType['list-item'], 2);
+  assert.ok(stats.wordCount > 20);
+  assert.equal(stats.readingTimeMinutes, 1);
+
+  assert.deepEqual(computeDocumentStats([]), {
+    blockCount: 0,
+    wordCount: 0,
+    characterCount: 0,
+    readingTimeMinutes: 0,
+    byType: {},
+  });
+
+  const cyclicNode = {
+    blockId: uuidv4(),
+    type: 'callout',
+    content: 'Root note',
+    attributes: {},
+    parentId: null,
+    order: 0,
+    children: [],
+  };
+  cyclicNode.children.push(cyclicNode);
+  assert.equal(computeDocumentStats([cyclicNode]).blockCount, 1);
+
+  assert.deepEqual(normalizeExportOptions(), {
+    pageSize: 'letter',
+    includeToc: true,
+    includeMetadata: true,
+    includeStats: false,
+  });
+  assert.deepEqual(
+    normalizeExportOptions({
+      pageSize: 'A4',
+      includeToc: false,
+      includeMetadata: false,
+      includeStats: true,
+    }),
+    {
+      pageSize: 'a4',
+      includeToc: false,
+      includeMetadata: false,
+      includeStats: true,
+    }
+  );
+  assert.throws(
+    () => normalizeExportOptions({ pageSize: 'tabloid' }),
+    (err) => err instanceof AstValidationError && err.statusCode === 400
+  );
+});
+
+test('HTML export renders inline Markdown safely and honors includeToc, includeMetadata, and includeStats', () => {
+  const doc = createSampleDocument();
+  doc.rootBlocks.push(
+    {
+      blockId: uuidv4(),
+      type: 'heading',
+      content: 'Inline Formatting',
+      attributes: { level: 2 },
+      parentId: null,
+      order: 6,
+      children: [],
+    },
+    {
+      blockId: uuidv4(),
+      type: 'paragraph',
+      content: 'Use **strict** checks, *safe* defaults, and `const x = **literal**;` with `<script>alert(1)</script>`.',
+      attributes: {},
+      parentId: null,
+      order: 7,
+      children: [],
+    }
+  );
+
+  const html = astToHtmlDocument(doc, {
+    includeToc: false,
+    includeMetadata: false,
+    includeStats: true,
+  });
+
+  assert.equal(html.includes('class="doc-toc"'), false);
+  assert.equal(html.includes('class="doc-subtitle"'), false);
+  assert.match(html, /<p class="doc-stats">\d+ words &middot; ~\d+ min read &middot; 1 code block<\/p>|<p class="doc-stats">\d+ words · ~\d+ min read · 1 code block<\/p>/);
+  assert.match(html, /<strong>strict<\/strong>/);
+  assert.match(html, /<em>safe<\/em>/);
+  assert.match(html, /<code>const x = \*\*literal\*\*;<\/code>/);
+  assert.equal(html.includes('<strong>literal</strong>'), false);
+  assert.equal(html.includes('<script>'), false);
+  assert.match(html, /<code class="language-javascript">const route = \(x\) =&gt; x &lt; 10 \? &quot;ok&quot; : &quot;high&quot;;<\/code>/);
+});
+
+test('PDF export supports A4 geometry, omits outlines/metadata when disabled, and parses query flags strictly', () => {
+  const doc = createSampleDocument();
+  doc.rootBlocks.push({
+    blockId: uuidv4(),
+    type: 'heading',
+    content: 'A4 Section',
+    attributes: { level: 2 },
+    parentId: null,
+    order: 6,
+    children: [],
+  });
+
+  const a4Result = exportDocumentAst(doc, 'pdf', {
+    pageSize: 'a4',
+    includeToc: false,
+    includeMetadata: false,
+    includeStats: true,
+  });
+  const a4Text = a4Result.buffer.toString('latin1');
+  assert.equal(a4Result.stats.blockCount, 10);
+  assert.match(
+    a4Text,
+    new RegExp(`/MediaBox \\[0 0 ${SUPPORTED_PDF_PAGE_SIZES.a4.width} ${SUPPORTED_PDF_PAGE_SIZES.a4.height}\\]`)
+  );
+  assert.equal(a4Text.includes('/Outlines'), false);
+  assert.equal(a4Text.includes('/PageMode /UseOutlines'), false);
+  assert.equal(a4Text.includes('(Owner:'), false);
+  assert.match(a4Text, /\(\d+ words \| ~\d+ min read \| 1 code block\) Tj/);
+
+  const startXrefMatch = /startxref\n(\d+)\n%%EOF/.exec(a4Text);
+  assert.ok(startXrefMatch);
+  const xrefLines = a4Text.slice(Number(startXrefMatch[1])).split('\n');
+  const sizeMatch = /\/Size (\d+)/.exec(a4Text);
+  assert.ok(sizeMatch);
+  const totalObjects = Number(sizeMatch[1]) - 1;
+  for (let id = 1; id <= totalObjects; id += 1) {
+    const entryOffset = Number(xrefLines[2 + id].slice(0, 10));
+    assert.equal(a4Text.slice(entryOffset, entryOffset + `${id} 0 obj`.length), `${id} 0 obj`);
+  }
+
+  assert.deepEqual(
+    parseExportOptionsFromQuery({
+      pageSize: 'a4',
+      includeToc: '0',
+      includeMetadata: 'false',
+      includeStats: '1',
+    }),
+    {
+      pageSize: 'a4',
+      includeToc: false,
+      includeMetadata: false,
+      includeStats: true,
+    }
+  );
+  assert.throws(
+    () => parseExportOptionsFromQuery({ includeToc: 'maybe' }),
+    (err) => err instanceof AstValidationError && err.statusCode === 400
+  );
 });
